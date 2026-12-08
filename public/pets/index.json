@@ -1,0 +1,9 @@
+[
+  {
+    "id": "default",
+    "name": "小豆",
+    "model": "default/pet.glb",
+    "thumb": "default/thumb.png",
+    "scaleHint": 1.0
+  }
+]

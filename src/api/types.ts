@@ -1,0 +1,88 @@
+export interface AppPaths {
+  exeDir: string
+  dataDir: string
+  dbPath: string
+  settingsPath: string
+  writable: boolean
+  fallback: boolean
+}
+
+export interface PetPosition {
+  x: number | null
+  y: number | null
+}
+
+export interface Settings {
+  schemaVersion: number
+  reminder: {
+    enabled: boolean
+    intervalMinutes: number
+    durationSeconds: number
+    snoozeMinutes: number
+    sound: boolean
+    systemNotify: boolean
+  }
+  lock: {
+    maskOnRemind: boolean
+    requireHoldToSkip: boolean
+    maskAllDisplays: boolean
+  }
+  pet: {
+    scale: number
+    position: PetPosition
+    alwaysOnTop: boolean
+    clickThrough: boolean
+    frameMode: boolean
+    bubbleEnabled: boolean
+    maxFps: number
+  }
+  system: {
+    autoStart: boolean
+    startMinimized: boolean
+    firstRunDone: boolean
+  }
+}
+
+export interface Task {
+  id: number
+  title: string
+  note: string
+  status: number
+  priority: number
+  dueAt: string | null
+  sortOrder: number
+  createdAt: string
+  updatedAt: string
+  completedAt: string | null
+  deletedAt: string | null
+}
+
+export interface TaskFilter {
+  status?: number
+  keyword?: string
+  includeDeleted?: boolean
+}
+
+export interface TaskPatch {
+  title?: string
+  note?: string
+  priority?: number
+  dueAt?: string | null
+}
+
+export interface ReminderStatus {
+  enabled: boolean
+  intervalMinutes: number
+  nextAt: number | null
+  running: boolean
+}
+
+export interface ReminderFiredPayload {
+  at: number
+  durationSeconds: number
+  mask: boolean
+}
+
+export interface MaskClosedPayload {
+  action: 'completed' | 'skipped' | 'snoozed'
+}
