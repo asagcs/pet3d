@@ -19,7 +19,8 @@ pub struct AppState {
     pub reminder: Arc<ReminderEngine>,
     pub hit_area: RwLock<HitArea>,
     pub force_cursor: RwLock<Option<bool>>,
-    pub mask_allow_close: Mutex<bool>,
+    pub mask_session: Mutex<Option<(std::time::Instant,bool)>>,
+    pub pet_health: Mutex<crate::pet_health::Health>,
     pub fallback_notified: Mutex<bool>,
 }
 
@@ -32,7 +33,8 @@ impl AppState {
             reminder: Arc::new(ReminderEngine::new()),
             hit_area: RwLock::new(HitArea::default()),
             force_cursor: RwLock::new(None),
-            mask_allow_close: Mutex::new(false),
+            mask_session: Mutex::new(None),
+            pet_health: Mutex::default(),
             fallback_notified: Mutex::new(false),
         }
     }

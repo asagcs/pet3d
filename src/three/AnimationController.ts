@@ -66,8 +66,9 @@ export class AnimationController {
       const action = this.mixer.clipAction(clip)
       this.actions.set(clip.name, action)
     }
-    this.mixer.addEventListener('finished', () => {
-      if (this.current && this.currentPriority >= 60) {
+    this.mixer.addEventListener('finished', ({ action }) => {
+      if (this.current && action === this.actions.get(this.current)) {
+        this.currentPriority = 0
         this.play('idle', { loop: true, priority: 20 })
       }
     })
@@ -80,7 +81,7 @@ export class AnimationController {
     const clipName = this.actions.has(name) ? name : 'idle'
     if (!this.actions.has(clipName)) return
     const priority = opts.priority ?? PRIORITY[clipName] ?? 20
-    if (this.current && priority < this.currentPriority && this.current !== clipName) {
+    if (clipName !== 'idle' && this.current && priority < this.currentPriority && this.current !== clipName) {
       return
     }
     const next = this.actions.get(clipName)!

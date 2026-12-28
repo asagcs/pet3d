@@ -1,6 +1,6 @@
 [package]
 name = "pet3d"
-version = "0.1.0"
+version = "0.2.3"
 description = "3D桌宠桌面应用"
 authors = ["you"]
 edition = "2021"
@@ -35,3 +35,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

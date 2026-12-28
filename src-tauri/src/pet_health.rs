@@ -1,0 +1,113 @@
+use crate::state::AppState;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const POLL: Duration = Duration::from_secs(3);
+const TIMEOUT: Duration = Duration::from_secs(12);
+const RETRY: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct Health {
+    started: bool,
+    last_frame: Option<Instant>,
+    last_reload: Option<Instant>,
+}
+
+impl Health {
+    pub fn ready(&mut self) -> bool {
+        let first = !self.started;
+        self.started = true;
+        self.last_frame = None;
+        first
+    }
+
+    fn needs_reload(&mut self, now: Instant, visible: bool) -> bool {
+        if !self.started || !visible {
+            self.last_frame = None;
+            return false;
+        }
+        let last = *self.last_frame.get_or_insert(now);
+        now.saturating_duration_since(last) >= TIMEOUT
+            && self
+                .last_reload
+                .is_none_or(|t| now.saturating_duration_since(t) >= RETRY)
+    }
+}
+
+#[tauri::command]
+pub fn frame_ok(state: State<AppState>) {
+    state.pet_health.lock().last_frame = Some(Instant::now());
+}
+
+fn reload(app: &AppHandle, pet: &tauri::WebviewWindow) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut health = state.pet_health.lock();
+        health.last_reload = Some(Instant::now());
+        health.last_frame = None;
+    }
+    *state.force_cursor.write() = None;
+    pet.reload().map_err(|e| e.to_string())
+}
+
+pub fn recover(app: &AppHandle) -> Result<(), String> {
+    if app.state::<AppState>().mask_session.lock().is_some() {
+        return Ok(());
+    }
+    let pet = app.get_webview_window("pet").ok_or("桌宠窗口不存在")?;
+    if pet.is_minimized().unwrap_or(false) {
+        let _ = pet.unminimize();
+    }
+    crate::windows::show_pet(app);
+    reload(app, &pet)
+}
+
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(POLL);
+        let Some(pet) = app.get_webview_window("pet") else {
+            continue;
+        };
+        let state = app.state::<AppState>();
+        let visible = pet.is_visible().unwrap_or(false)
+            && !pet.is_minimized().unwrap_or(true)
+            && state.mask_session.lock().is_none();
+        let _ = pet.emit("pet://visibility", visible);
+        // Background tabs and exclusive fullscreen can legitimately stop animation frames.
+        let check = visible && !crate::reminder::fullscreen::active();
+        let stalled = state.pet_health.lock().needs_reload(Instant::now(), check);
+        if !check {
+            continue;
+        }
+        if state.config.get().pet.always_on_top && matches!(pet.is_always_on_top(), Ok(false)) {
+            let _ = pet.set_always_on_top(true);
+        }
+        if stalled {
+            log::warn!("桌宠连续 12 秒没有有效画面，重新加载桌宠窗口");
+            if let Err(e) = reload(&app, &pet) {
+                log::warn!("恢复桌宠失败: {e}");
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hidden_time_and_first_load_do_not_trigger_reloads() {
+        let mut h = Health::default();
+        let now = Instant::now();
+        assert!(!h.needs_reload(now, true));
+        assert!(h.ready());
+        assert!(!h.needs_reload(now, true));
+        assert!(!h.needs_reload(now + TIMEOUT, false));
+        assert!(!h.needs_reload(now + TIMEOUT * 3, true));
+        assert!(h.needs_reload(now + TIMEOUT * 4, true));
+        h.last_reload = Some(now + TIMEOUT * 4);
+        assert!(!h.ready());
+        assert!(!h.needs_reload(now + TIMEOUT * 5, true));
+        assert!(!h.needs_reload(now + TIMEOUT * 6, true));
+        assert!(h.needs_reload(now + TIMEOUT * 10, true));
+    }
+}

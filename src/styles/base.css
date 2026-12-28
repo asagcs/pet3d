@@ -1,7 +1,7 @@
 :root {
-  --bg: #17181c;
-  --card: #1e1f24;
-  --accent: #7aa2ff;
+  --bg: #131a20;
+  --card: #1c262e;
+  --accent: #91dfc8;
   --text: #e6e7ea;
   --muted: #9aa0aa;
   --danger: #ff7a7a;
@@ -49,3 +49,10 @@ textarea,
 select {
   font-family: inherit;
 }
+
+body.win-panel { color-scheme: dark; }
+.win-panel :is(button, select, input) { font-family: inherit; accent-color: var(--accent); }
+.win-panel :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.win-panel button:not(:disabled):hover { filter: brightness(1.15); }
+.win-panel button:disabled { cursor: default; opacity: .62; }
+.win-panel main { scrollbar-width: thin; scrollbar-color: #40525c transparent; }

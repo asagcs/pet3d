@@ -15,6 +15,9 @@ export interface PetPosition {
 export interface Settings {
   schemaVersion: number
   reminder: {
+    detectIdle: boolean
+    quietFullscreen: boolean
+    advanceNotice: boolean
     enabled: boolean
     intervalMinutes: number
     durationSeconds: number
@@ -28,12 +31,14 @@ export interface Settings {
     maskAllDisplays: boolean
   }
   pet: {
+    renderMode: 'live2d' | '3d'
     scale: number
     position: PetPosition
     alwaysOnTop: boolean
     clickThrough: boolean
     frameMode: boolean
     bubbleEnabled: boolean
+    flirtyDialogue: boolean
     maxFps: number
   }
   system: {
@@ -43,7 +48,10 @@ export interface Settings {
   }
 }
 
+export type Recurrence = 'none' | 'daily' | 'weekdays' | 'weekly'
+
 export interface Task {
+  recurrence: Recurrence
   id: number
   title: string
   note: string
@@ -64,6 +72,7 @@ export interface TaskFilter {
 }
 
 export interface TaskPatch {
+  recurrence?: Recurrence
   title?: string
   note?: string
   priority?: number
@@ -75,6 +84,9 @@ export interface ReminderStatus {
   intervalMinutes: number
   nextAt: number | null
   running: boolean
+  quietUntil: number | null
+  away: boolean
+  fullscreen: boolean
 }
 
 export interface ReminderFiredPayload {

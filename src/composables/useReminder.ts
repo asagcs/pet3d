@@ -23,6 +23,7 @@ function playBeep() {
 }
 
 export function useReminder(handlers: {
+  onNotice?: () => void
   onFired?: (p: ReminderFiredPayload) => void
   onState?: (s: ReminderStatus) => void
   onMaskClosed?: (action: string) => void
@@ -37,6 +38,7 @@ export function useReminder(handlers: {
     } catch {
       // 非 tauri 环境
     }
+    unsubs.push(await listen('reminder://notice', () => handlers.onNotice?.()))
     unsubs.push(
       await listen<ReminderFiredPayload>('reminder://fired', (e) => {
         if (handlers.soundEnabled?.()) playBeep()

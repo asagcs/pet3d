@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -50,12 +50,22 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         .unwrap_or(0);
 
     if version < SCHEMA_VERSION {
-        conn.execute(
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        if version < 2 {
+            tx.execute_batch("
+                ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'none';
+                ALTER TABLE tasks ADD COLUMN notified INTEGER NOT NULL DEFAULT 0;
+                CREATE INDEX idx_due_pending ON tasks(due_at)
+                  WHERE status=0 AND deleted_at IS NULL AND notified=0;
+            ").map_err(|e| e.to_string())?;
+        }
+        tx.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [SCHEMA_VERSION.to_string()],
         )
         .map_err(|e| format!("DB_MIGRATE: 写入版本失败 - {}", e))?;
+        tx.commit().map_err(|e| e.to_string())?;
         log::info!("数据库迁移完成: schema_version={}", SCHEMA_VERSION);
     }
 

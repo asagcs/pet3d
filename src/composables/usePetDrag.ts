@@ -1,3 +1,4 @@
+import { onUnmounted } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalPosition } from '@tauri-apps/api/dpi'
 import * as ipc from '../api/ipc'
@@ -19,6 +20,7 @@ export function usePetDrag(opts: {
   }
 
   async function onPointerMove(e: PointerEvent) {
+    if (down && !(e.buttons & 1)) return onPointerUp()
     if (!down || dragging) return
     const dx = e.clientX - down.x
     const dy = e.clientY - down.y
@@ -29,12 +31,16 @@ export function usePetDrag(opts: {
         await getCurrentWindow().startDragging()
       } catch (err) {
         console.warn('拖拽失败', err)
+        await onPointerUp()
       }
     }
   }
 
   async function onPointerUp() {
+    down = null
     if (dragging) {
+      dragging = false
+      opts.onDragEnd?.()
       suppressClickUntil = Date.now() + 200
       try {
         const win = getCurrentWindow()
@@ -51,11 +57,16 @@ export function usePetDrag(opts: {
       } catch (e) {
         console.warn('保存位置失败', e)
       }
-      opts.onDragEnd?.()
     }
-    down = null
-    dragging = false
   }
+
+  // Windows may consume pointerup while moving a native window.
+  window.addEventListener('blur', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
+  onUnmounted(() => {
+    window.removeEventListener('blur', onPointerUp)
+    window.removeEventListener('pointercancel', onPointerUp)
+  })
 
   function shouldSuppressClick() {
     return Date.now() < suppressClickUntil

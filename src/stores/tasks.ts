@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as ipc from '../api/ipc'
-import type { Task } from '../api/types'
+import type { Task, Recurrence } from '../api/types'
 
 export const useTasksStore = defineStore('tasks', () => {
   const items = ref<Task[]>([])
@@ -20,8 +20,8 @@ export const useTasksStore = defineStore('tasks', () => {
     }
   }
 
-  async function create(title: string, priority = 1) {
-    await ipc.taskCreate(title, '', priority)
+  async function create(title: string, priority: number, dueAt: string | null, recurrence: Recurrence) {
+    await ipc.taskCreate(title, '', priority, dueAt, recurrence)
     await refresh(0)
   }
 

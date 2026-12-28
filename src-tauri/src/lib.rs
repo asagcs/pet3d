@@ -1,10 +1,15 @@
 mod autostart;
+mod backup;
 mod commands;
 mod config;
 mod db;
 mod paths;
+mod progress;
+mod pet_health;
+mod quick_add;
 mod reminder;
 mod state;
+mod task_commands;
 mod tray;
 mod windows;
 
@@ -32,26 +37,32 @@ pub fn run() {
             Some(vec!["--autostart"]),
         ))
         .invoke_handler(tauri::generate_handler![
+            backup::backup_export,
+            backup::backup_restore,
+            backup::backup_folder,
             commands::app_paths,
             commands::pet_ready,
+            pet_health::frame_ok,
             commands::app_quit,
             commands::settings_get,
             commands::settings_set,
             commands::autostart_get,
             commands::autostart_set,
-            commands::task_create,
-            commands::task_list,
-            commands::task_update,
-            commands::task_set_status,
-            commands::task_delete,
-            commands::task_restore,
-            commands::task_reorder,
+            task_commands::task_create,
+            task_commands::task_list,
+            task_commands::task_update,
+            task_commands::task_set_status,
+            task_commands::task_delete,
+            task_commands::task_restore,
+            task_commands::task_reorder,
             commands::reminder_status,
+            reminder::reminder_quiet,
             commands::reminder_start,
             commands::reminder_stop,
             commands::reminder_snooze,
             commands::reminder_reset,
-            commands::reminder_ack,
+            progress::reminder_ack,
+            progress::progress_report,
             commands::mask_show,
             commands::mask_close_all,
             commands::pet_set_hit_area,
@@ -71,7 +82,7 @@ pub fn run() {
                 paths.fallback
             );
 
-            let config = ConfigStore::load(std::path::PathBuf::from(&paths.settings_path));
+            let config = ConfigStore::load(std::path::PathBuf::from(&paths.settings_path))?;
             let db = task_repo::open_db(&paths.db_path)?;
             let state = AppState::new(paths.clone(), config.clone(), db);
             let fallback = paths.fallback;
@@ -93,7 +104,6 @@ pub fn run() {
                 }
             }
 
-            tray::setup(app.handle())?;
 
             let settings = config.get();
             autostart::repair_if_needed(app.handle(), settings.system.auto_start);
@@ -104,8 +114,11 @@ pub fn run() {
                     .start(settings.reminder.interval_minutes);
             }
 
+            tray::setup(app.handle())?;
+            quick_add::start(app.handle().clone());
             reminder::spawn_loop(app.handle().clone());
             spawn_click_through(app.handle().clone());
+            pet_health::start(app.handle().clone());
 
             // 首次运行标记
             if !settings.system.first_run_done {
@@ -202,6 +215,7 @@ fn spawn_click_through(app: tauri::AppHandle) {
                 continue;
             };
             if !pet.is_visible().unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(220));
                 continue;
             }
 

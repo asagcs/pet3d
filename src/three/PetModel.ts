@@ -23,7 +23,7 @@ function makeShadow(): THREE.Mesh {
     transparent: true,
     depthWrite: false,
   })
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.45), mat)
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.36), mat)
   mesh.rotation.x = -Math.PI / 2
   mesh.position.y = 0.001
   return mesh

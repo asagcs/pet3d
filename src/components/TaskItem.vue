@@ -1,14 +1,18 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Task } from '../api/types'
 
-const props = defineProps<{ task: Task; mode: 'todo' | 'done' }>()
+const props = defineProps<{ task: Task; now: Date; mode: 'todo' | 'done' }>()
 const emit = defineEmits<{
+  edit: []
   toggle: [id: number]
   remove: [id: number]
   restore: [id: number]
 }>()
 
-const priorityClass = ['low', 'mid', 'high'][props.task.priority] ?? 'mid'
+const priorityClass = computed(() => ['low', 'mid', 'high'][props.task.priority] ?? 'mid')
+const repeat = { none: '', daily: ' · 每天', weekly: ' · 每周', weekdays: ' · 周一至周五' }
+const overdue = computed(() => props.task.dueAt && new Date(props.task.dueAt) < props.now)
 
 function formatTime(iso: string | null) {
   if (!iso) return ''
@@ -44,10 +48,14 @@ function formatTime(iso: string | null) {
     </button>
     <div class="body">
       <div class="title">{{ task.title }}</div>
+      <div v-if="mode === 'todo' && task.dueAt" class="meta" :class="{ overdue }">
+        {{ overdue ? '已到期 · ' : '' }}{{ formatTime(task.dueAt) }}{{ repeat[task.recurrence] }}
+      </div>
       <div v-if="mode === 'done' && task.completedAt" class="meta">
         完成于 {{ formatTime(task.completedAt) }}
       </div>
     </div>
+    <button v-if="mode === 'todo'" class="edit" @click="emit('edit')">编辑</button>
     <button class="del" title="删除" @click="emit('remove', task.id)">×</button>
   </div>
 </template>
@@ -102,6 +110,8 @@ function formatTime(iso: string | null) {
   font-size: 12px;
   color: var(--muted);
 }
+.edit { color: var(--accent); font-size: 12px; background: transparent; border: 0; }
+.overdue { color: var(--danger); }
 .del {
   border: none;
   background: transparent;

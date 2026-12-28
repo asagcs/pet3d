@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackupPanel from './BackupPanel.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useSettingsStore } from '../stores/settings'
 import * as ipc from '../api/ipc'
@@ -42,7 +43,7 @@ async function resetReminder() {
     <section>
       <h3>提醒</h3>
       <label class="row">
-        <span>启用提醒</span>
+        <span>久坐提醒 · {{ s.reminder.enabled ? '已开启' : '已关闭' }}</span>
         <input
           type="checkbox"
           :checked="s.reminder.enabled"
@@ -85,6 +86,22 @@ async function resetReminder() {
           @change="save({ reminder: { systemNotify: ($event.target as HTMLInputElement).checked } })"
         />
       </label>
+      <label class="row">
+        <span>离席 5 分钟后重新计时</span>
+        <input type="checkbox" :checked="s.reminder.detectIdle"
+          @change="save({ reminder: { detectIdle: ($event.target as HTMLInputElement).checked } })" />
+      </label>
+      <p class="hint">按键鼠空闲时间判断，回来后从头计时。阅读或看视频时也可能触发。</p>
+      <label class="row">
+        <span>全屏时免打扰</span>
+        <input type="checkbox" :checked="s.reminder.quietFullscreen"
+          @change="save({ reminder: { quietFullscreen: ($event.target as HTMLInputElement).checked } })" />
+      </label>
+      <label class="row">
+        <span>桌宠提前 2 分钟预告</span>
+        <input type="checkbox" :checked="s.reminder.advanceNotice"
+          @change="save({ reminder: { advanceNotice: ($event.target as HTMLInputElement).checked } })" />
+      </label>
       <button class="link" type="button" @click="resetReminder">重置计时</button>
     </section>
 
@@ -122,6 +139,16 @@ async function resetReminder() {
     <section>
       <h3>桌宠</h3>
       <label class="row">
+        <span>外观模式</span>
+        <select
+          :value="s.pet.renderMode"
+          @change="save({ pet: { renderMode: ($event.target as HTMLSelectElement).value } })"
+        >
+          <option value="live2d">Live2D 立绘（默认）</option>
+          <option value="3d">3D 模型</option>
+        </select>
+      </label>
+      <label class="row">
         <span>缩放 {{ s.pet.scale.toFixed(2) }}</span>
         <input
           type="range"
@@ -131,6 +158,11 @@ async function resetReminder() {
           :value="s.pet.scale"
           @change="save({ pet: { scale: Number(($event.target as HTMLInputElement).value) } })"
         />
+      </label>
+      <label class="row">
+        <span>始终置顶</span>
+        <input type="checkbox" :checked="s.pet.alwaysOnTop"
+          @change="save({ pet: { alwaysOnTop: ($event.target as HTMLInputElement).checked } })" />
       </label>
       <label class="row">
         <span>点击穿透</span>
@@ -156,6 +188,15 @@ async function resetReminder() {
           @change="save({ pet: { bubbleEnabled: ($event.target as HTMLInputElement).checked } })"
         />
       </label>
+      <label class="row">
+        <span>气泡台词</span>
+        <select :value="s.pet.flirtyDialogue ? 'flirty' : 'daily'"
+          @change="save({ pet: { flirtyDialogue: ($event.target as HTMLSelectElement).value === 'flirty' } })">
+          <option value="flirty">微醺撩人</option>
+          <option value="daily">日常陪伴</option>
+        </select>
+      </label>
+      <p class="hint">右键桌宠，选“说句悄悄话”试一试。台词只在气泡里显示。</p>
       <label class="row">
         <span>帧率上限</span>
         <select
@@ -195,6 +236,7 @@ async function resetReminder() {
       <p class="path">数据目录：{{ store.dataDir || '…' }}</p>
     </section>
 
+    <BackupPanel />
     <p v-if="msg" class="msg">{{ msg }}</p>
   </div>
 </template>
@@ -221,7 +263,7 @@ h3 {
 }
 .row input[type='number'],
 .row select {
-  width: 88px;
+  min-width: 88px;
   height: 32px;
   border-radius: 8px;
   border: 1px solid #2c2e36;

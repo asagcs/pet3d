@@ -1,41 +1,50 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { useTasksStore } from '../stores/tasks'
 import TaskItem from './TaskItem.vue'
+import TaskEditor from './TaskEditor.vue'
 
-const props = defineProps<{ mode: 'todo' | 'done' }>()
+const props = defineProps<{ mode: 'todo' | 'done' | 'today' }>()
 const store = useTasksStore()
-const draft = ref('')
-const priority = ref(1)
+const editor = ref<InstanceType<typeof TaskEditor>>()
+const editing = ref<number>()
 const toast = ref('')
+const now = ref(new Date())
+const clock = window.setInterval(() => { now.value = new Date() }, 15000)
+let disposed = false
+let unsubscribe: (() => void) | undefined
 
-const list = computed(() => (props.mode === 'todo' ? store.pending : store.done))
+defineExpose({ focus: () => editor.value?.focus() })
 
-async function load() {
+const list = computed(() => {
+  if (props.mode === 'done') return store.done
+  if (props.mode === 'todo') return store.pending
+  const tomorrow = new Date(now.value)
+  tomorrow.setHours(24, 0, 0, 0)
+  return store.pending.filter(task => task.dueAt && new Date(task.dueAt) < tomorrow)
+    .sort((a, b) => a.dueAt!.localeCompare(b.dueAt!))
+})
+
+async function run(action: () => Promise<void>) {
+  toast.value = ''
   try {
-    await store.refresh(props.mode === 'todo' ? 0 : 1)
-  } catch (e) {
-    toast.value = String(e)
-  }
-}
-
-async function add() {
-  const t = draft.value.trim()
-  if (!t) return
-  try {
-    await store.create(t, priority.value)
-    draft.value = ''
+    await action()
   } catch (e) {
     toast.value = String(e)
   }
 }
 
 onMounted(async () => {
-  await load()
-  await listen('task://changed', () => {
-    void load()
-  })
+  const refresh = () => run(() => store.refresh())
+  unsubscribe = await listen('task://changed', refresh)
+  if (disposed) return unsubscribe()
+  await refresh()
+})
+onUnmounted(() => {
+  disposed = true
+  clearInterval(clock)
+  unsubscribe?.()
 })
 
 let dragId: number | null = null
@@ -61,18 +70,11 @@ async function onDrop(targetId: number) {
 
 <template>
   <div class="list">
-    <form v-if="mode === 'todo'" class="add" @submit.prevent="add">
-      <input v-model="draft" placeholder="新增待办…" maxlength="120" />
-      <select v-model.number="priority">
-        <option :value="0">低</option>
-        <option :value="1">中</option>
-        <option :value="2">高</option>
-      </select>
-      <button type="submit">添加</button>
-    </form>
+    <TaskEditor v-if="mode === 'todo'" ref="editor" />
+    <p v-if="mode === 'today'" class="hint">包含今天到期和已逾期的待办，按提醒时间排列。</p>
     <p v-if="toast" class="err">{{ toast }}</p>
     <div v-if="!list.length" class="empty">
-      {{ mode === 'todo' ? '暂无待办，先加一件小事吧' : '还没有已完成的任务' }}
+      {{ mode === 'today' ? '今天没有到期的待办' : mode === 'todo' ? '暂无待办，先加一件小事吧' : '还没有已完成的任务' }}
     </div>
     <div
       v-for="task in list"
@@ -81,40 +83,22 @@ async function onDrop(targetId: number) {
       @dragover.prevent
       @drop="onDrop(task.id)"
     >
-      <TaskItem
+      <TaskEditor v-if="editing === task.id" :task="task" @close="editing = undefined" />
+      <TaskItem v-else
         :task="task"
-        :mode="mode"
-        @toggle="store.complete"
-        @remove="store.remove"
-        @restore="store.reopen"
+        :mode="mode === 'done' ? 'done' : 'todo'"
+        :now="now"
+        @edit="editing = task.id"
+        @toggle="run(() => store.complete(task.id))"
+        @remove="run(() => store.remove(task.id))"
+        @restore="run(() => store.reopen(task.id))"
       />
     </div>
   </div>
 </template>
 
 <style scoped>
-.add {
-  display: grid;
-  grid-template-columns: 1fr 64px 64px;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-.add input,
-.add select,
-.add button {
-  height: 36px;
-  border-radius: 10px;
-  border: 1px solid #2c2e36;
-  background: #121318;
-  color: var(--text);
-  padding: 0 10px;
-}
-.add button {
-  background: var(--accent);
-  color: #111;
-  border: none;
-  font-weight: 600;
-}
+.hint { color: var(--muted); font-size: 12px; }
 .empty {
   color: var(--muted);
   text-align: center;

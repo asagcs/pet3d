@@ -19,27 +19,28 @@ defineProps<{
 .bubble {
   position: absolute;
   left: 50%;
-  bottom: calc(72% + 8px);
+  top: 4px;
   transform: translateX(-50%);
-  max-width: 220px;
-  padding: 8px 12px;
+  max-width: calc(100% - 8px);
+  width: max-content;
+  padding: 5px clamp(3px, 4vw, 8px);
   background: #1e1f24;
   color: #e6e7ea;
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  border-radius: 9px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   z-index: 5;
 }
 .bubble.down {
-  bottom: auto;
-  top: calc(72% + 8px);
+  top: auto;
+  bottom: 4px;
 }
 .bubble p {
   margin: 0;
-  font-size: 13px;
+  font-size: clamp(10px, 7vw, 12px);
   line-height: 1.35;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

@@ -1,3 +1,4 @@
+use super::task_time;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ pub struct Task {
     pub status: i32,
     pub priority: i32,
     pub due_at: Option<String>,
+    pub recurrence: String,
     pub sort_order: i32,
     pub created_at: String,
     pub updated_at: String,
@@ -32,10 +34,19 @@ pub struct TaskPatch {
     pub title: Option<String>,
     pub note: Option<String>,
     pub priority: Option<i32>,
+    #[serde(default, deserialize_with = "explicit_due")]
     pub due_at: Option<Option<String>>,
+    pub recurrence: Option<String>,
 }
 
-fn map_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+// Missing means keep the old date, explicit null clears it.
+fn explicit_due<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+pub(crate) fn map_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -48,11 +59,12 @@ fn map_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         updated_at: row.get(8)?,
         completed_at: row.get(9)?,
         deleted_at: row.get(10)?,
+        recurrence: row.get(11)?,
     })
 }
 
-const COLS: &str =
-    "id, title, note, status, priority, due_at, sort_order, created_at, updated_at, completed_at, deleted_at";
+pub(crate) const COLS: &str =
+    "id, title, note, status, priority, due_at, sort_order, created_at, updated_at, completed_at, deleted_at, recurrence";
 
 pub fn create(
     conn: &Connection,
@@ -60,7 +72,9 @@ pub fn create(
     note: Option<String>,
     priority: Option<i32>,
     due_at: Option<String>,
+    recurrence: String,
 ) -> Result<Task, String> {
+    task_time::validate(due_at.as_deref(), &recurrence)?;
     let title = title.trim().to_string();
     if title.is_empty() {
         return Err("TASK_EMPTY: 标题不能为空".into());
@@ -77,9 +91,9 @@ pub fn create(
         .unwrap_or(0);
 
     conn.execute(
-        "INSERT INTO tasks(title, note, status, priority, due_at, sort_order, created_at, updated_at)
-         VALUES(?1, ?2, 0, ?3, ?4, ?5, ?6, ?6)",
-        params![title, note, priority, due_at, max_sort + 1, now],
+        "INSERT INTO tasks(title, note, status, priority, due_at, sort_order, created_at, updated_at, recurrence)
+         VALUES(?1, ?2, 0, ?3, ?4, ?5, ?6, ?6, ?7)",
+        params![title, note, priority, due_at, max_sort + 1, now, recurrence],
     )
     .map_err(|e| format!("DB_WRITE: {}", e))?;
 
@@ -112,14 +126,9 @@ pub fn list(conn: &Connection, filter: TaskFilter) -> Result<Vec<Task>, String> 
         COLS
     );
 
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| format!("DB_READ: {}", e))?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("DB_READ: {}", e))?;
     let rows = stmt
-        .query_map(
-            params![include_deleted, status, keyword],
-            map_task,
-        )
+        .query_map(params![include_deleted, status, keyword], map_task)
         .map_err(|e| format!("DB_READ: {}", e))?;
 
     let mut out = Vec::new();
@@ -144,13 +153,20 @@ pub fn update(conn: &Connection, id: i64, patch: TaskPatch) -> Result<Task, Stri
     if let Some(p) = patch.priority {
         task.priority = p.clamp(0, 2);
     }
+    let changed_schedule = patch.recurrence.is_some() || patch.due_at.is_some();
     if let Some(due) = patch.due_at {
         task.due_at = due;
     }
+    if let Some(rule) = patch.recurrence {
+        task.recurrence = rule;
+    }
+    if changed_schedule {
+        task_time::validate(task.due_at.as_deref(), &task.recurrence)?;
+    }
     let now = Utc::now().to_rfc3339();
     conn.execute(
-        "UPDATE tasks SET title=?1, note=?2, priority=?3, due_at=?4, updated_at=?5 WHERE id=?6",
-        params![task.title, task.note, task.priority, task.due_at, now, id],
+        "UPDATE tasks SET recurrence=?7, notified=CASE WHEN due_at IS ?4 THEN notified ELSE 0 END, title=?1, note=?2, priority=?3, due_at=?4, updated_at=?5 WHERE id=?6",
+        params![task.title, task.note, task.priority, task.due_at, now, id, task.recurrence],
     )
     .map_err(|e| format!("DB_WRITE: {}", e))?;
     get_by_id(conn, id)
@@ -161,12 +177,36 @@ pub fn set_status(conn: &Connection, id: i64, status: i32) -> Result<Task, Strin
         return Err("TASK_STATUS: 状态只能是 0 或 1".into());
     }
     let now = Utc::now().to_rfc3339();
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let old = get_by_id(&tx, id)?;
+    if old.deleted_at.is_some() {
+        return Err("待办已删除".into());
+    }
+    if old.status == status {
+        return Ok(old);
+    }
+    if status == 1 && old.recurrence != "none" {
+        let next = task_time::next(
+            old.due_at.as_deref().ok_or("缺少提醒时间")?,
+            &old.recurrence,
+            chrono::Local::now().naive_local(),
+        )?;
+        create(
+            &tx,
+            old.title,
+            Some(old.note),
+            Some(old.priority),
+            Some(next),
+            old.recurrence,
+        )?;
+    }
     let completed_at = if status == 1 { Some(now.clone()) } else { None };
-    conn.execute(
-        "UPDATE tasks SET status=?1, completed_at=?2, updated_at=?3 WHERE id=?4 AND deleted_at IS NULL",
+    tx.execute(
+        "UPDATE tasks SET recurrence='none', status=?1, completed_at=?2, updated_at=?3 WHERE id=?4 AND deleted_at IS NULL",
         params![status, completed_at, now, id],
     )
     .map_err(|e| format!("DB_WRITE: {}", e))?;
+    tx.commit().map_err(|e| e.to_string())?;
     get_by_id(conn, id)
 }
 

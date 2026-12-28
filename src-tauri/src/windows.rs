@@ -1,45 +1,49 @@
-use crate::db::task_repo;
+mod masks;
 use crate::state::AppState;
-use serde::Serialize;
+pub use masks::{close_masks_with_action, show_masks};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
 };
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MaskTick {
-    remain_seconds: u32,
+pub fn show_panel(app: &AppHandle) -> Result<(), String> {
+    open_panel(app, false)
 }
 
-pub fn show_panel(app: &AppHandle) -> Result<(), String> {
+fn open_panel(app: &AppHandle, settings: bool) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("panel") {
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
         w.show().map_err(|e| format!("WIN_SHOW: {}", e))?;
         w.set_focus().map_err(|e| format!("WIN_FOCUS: {}", e))?;
+        if settings {
+            let _ = w.emit(
+                "tray://action",
+                serde_json::json!({"action":"open_settings"}),
+            );
+        }
         return Ok(());
     }
-    let win = WebviewWindowBuilder::new(
-        app,
-        "panel",
-        WebviewUrl::App("index.html?win=panel".into()),
-    )
-    .title("待办与设置")
-    .inner_size(420.0, 640.0)
-    .resizable(true)
-    .center()
-    .build()
-    .map_err(|e| format!("WIN_CREATE: 无法创建面板 - {}", e))?;
+    let url = if settings {
+        "index.html?win=panel&tab=settings"
+    } else {
+        "index.html?win=panel"
+    };
+    let win = WebviewWindowBuilder::new(app, "panel", WebviewUrl::App(url.into()))
+        .title("待办与设置")
+        .inner_size(440.0, 680.0)
+        .min_inner_size(370.0, 460.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map_err(|e| format!("WIN_CREATE: 无法创建面板 - {}", e))?;
     win.show().ok();
     win.set_focus().ok();
     Ok(())
 }
 
 pub fn show_settings_panel(app: &AppHandle) -> Result<(), String> {
-    show_panel(app)?;
-    let _ = app.emit(
-        "tray://action",
-        serde_json::json!({ "action": "open_settings" }),
-    );
-    Ok(())
+    open_panel(app, true)
 }
 
 pub fn toggle_pet(app: &AppHandle) -> Result<(), String> {
@@ -49,7 +53,7 @@ pub fn toggle_pet(app: &AppHandle) -> Result<(), String> {
     if pet.is_visible().unwrap_or(false) {
         pet.hide().map_err(|e| format!("WIN_HIDE: {}", e))?;
     } else {
-        pet.show().map_err(|e| format!("WIN_SHOW: {}", e))?;
+        show_pet(app);
     }
     Ok(())
 }
@@ -62,120 +66,24 @@ pub fn hide_pet(app: &AppHandle) {
 
 pub fn show_pet(app: &AppHandle) {
     if let Some(pet) = app.get_webview_window("pet") {
+        let top = app.state::<AppState>().config.get().pet.always_on_top;
+        let _ = pet.set_always_on_top(top);
         let _ = pet.show();
+        let _ = pet.emit("pet://visibility",true);
     }
 }
 
-pub fn show_masks(
-    app: &AppHandle,
-    duration_seconds: u32,
-    all_displays: bool,
-) -> Result<(), String> {
-    close_masks(app);
-    hide_pet(app);
+pub const PET_3D_WIDTH: f64 = 136.0;
+pub const PET_3D_HEIGHT: f64 = 160.0;
+pub const PET_2D_WIDTH: f64 = 210.0;
+pub const PET_2D_HEIGHT: f64 = 260.0;
 
-    let monitors = if all_displays {
-        app.available_monitors()
-            .map_err(|e| format!("MONITOR: {}", e))?
+pub fn pet_base_size(render_mode: &str) -> (f64, f64) {
+    if render_mode == "3d" {
+        (PET_3D_WIDTH, PET_3D_HEIGHT)
     } else {
-        vec![app
-            .primary_monitor()
-            .map_err(|e| format!("MONITOR: {}", e))?
-            .ok_or_else(|| "MONITOR: 找不到主显示器".to_string())?]
-    };
-
-    for (i, mon) in monitors.iter().enumerate() {
-        let label = format!("mask-{}", i);
-        let size = mon.size();
-        let pos = mon.position();
-        let scale = mon.scale_factor();
-        let w = size.width as f64 / scale;
-        let h = size.height as f64 / scale;
-        let x = pos.x as f64 / scale;
-        let y = pos.y as f64 / scale;
-
-        let win = WebviewWindowBuilder::new(
-            app,
-            &label,
-            WebviewUrl::App("index.html?win=mask".into()),
-        )
-        .title("强制休息遮罩")
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .inner_size(w, h)
-        .position(x, y)
-        .visible(true)
-        .focused(true)
-        .build()
-        .map_err(|e| format!("WIN_CREATE: 遮罩窗口失败 - {}", e))?;
-
-        let app2 = app.clone();
-        let label2 = label.clone();
-        win.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = app2.state::<AppState>();
-                if !*state.mask_allow_close.lock() {
-                    api.prevent_close();
-                    log::info!("遮罩 CloseRequested 已拦截 ({})", label2);
-                }
-            }
-        });
+        (PET_2D_WIDTH, PET_2D_HEIGHT)
     }
-
-    *app.state::<AppState>().mask_allow_close.lock() = false;
-    spawn_mask_timer(app.clone(), duration_seconds);
-    Ok(())
-}
-
-fn spawn_mask_timer(app: AppHandle, duration_seconds: u32) {
-    std::thread::spawn(move || {
-        let total = duration_seconds.max(1);
-        for remain in (0..=total).rev() {
-            let _ = app.emit("mask://tick", MaskTick { remain_seconds: remain });
-            if remain == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let any = app
-                .webview_windows()
-                .keys()
-                .any(|k| k.starts_with("mask-"));
-            if !any {
-                return;
-            }
-        }
-        let _ = close_masks_with_action(&app, "completed");
-    });
-}
-
-pub fn close_masks(app: &AppHandle) {
-    let _ = close_masks_with_action(app, "skipped");
-}
-
-pub fn close_masks_with_action(app: &AppHandle, action: &str) -> Result<(), String> {
-    *app.state::<AppState>().mask_allow_close.lock() = true;
-    let labels: Vec<String> = app
-        .webview_windows()
-        .keys()
-        .filter(|k| k.starts_with("mask-"))
-        .cloned()
-        .collect();
-    for label in labels {
-        if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.close();
-        }
-    }
-    show_pet(app);
-    let _ = app.emit("mask://closed", serde_json::json!({ "action": action }));
-    {
-        let state = app.state::<AppState>();
-        let db = state.db.lock();
-        let _ = task_repo::log_reminder(&db, action, None);
-    }
-    app.state::<AppState>().reminder.reset();
-    Ok(())
 }
 
 pub fn place_pet_default(app: &AppHandle) {
@@ -184,31 +92,30 @@ pub fn place_pet_default(app: &AppHandle) {
     };
     let state = app.state::<AppState>();
     let settings = state.config.get();
+    let (base_w, base_h) = pet_base_size(&settings.pet.render_mode);
+    let pet_w = base_w * settings.pet.scale;
+    let pet_h = base_h * settings.pet.scale;
+    let _ = pet.set_size(tauri::Size::Logical(LogicalSize::new(pet_w, pet_h)));
+
     if let (Some(x), Some(y)) = (settings.pet.position.x, settings.pet.position.y) {
-        let _ = pet.set_position(tauri::Position::Logical(LogicalPosition::new(
-            x as f64, y as f64,
-        )));
         if position_on_any_monitor(app, x, y) {
-            let pet_w = 300.0 * settings.pet.scale;
-            let pet_h = 360.0 * settings.pet.scale;
-            let _ = pet.set_size(tauri::Size::Logical(LogicalSize::new(pet_w, pet_h)));
+            let _ = pet.set_position(tauri::Position::Logical(LogicalPosition::new(
+                x as f64, y as f64,
+            )));
             return;
         }
     }
     if let Ok(Some(mon)) = app.primary_monitor() {
-        let size = mon.size();
-        let pos = mon.position();
+        let work = mon.work_area();
         let scale = mon.scale_factor();
-        let mw = size.width as f64 / scale;
-        let mh = size.height as f64 / scale;
-        let mx = pos.x as f64 / scale;
-        let my = pos.y as f64 / scale;
-        let pet_w = 300.0 * settings.pet.scale;
-        let pet_h = 360.0 * settings.pet.scale;
-        let x = mx + mw - pet_w - 24.0;
-        let y = my + mh - pet_h - 24.0;
+        let mw = work.size.width as f64 / scale;
+        let mh = work.size.height as f64 / scale;
+        let mx = work.position.x as f64 / scale;
+        let my = work.position.y as f64 / scale;
+        // 停靠在工作区右下角（任务栏上方），避免遮挡系统状态栏
+        let x = mx + mw - pet_w - 16.0;
+        let y = my + mh - pet_h - 12.0;
         let _ = pet.set_position(tauri::Position::Logical(LogicalPosition::new(x, y)));
-        let _ = pet.set_size(tauri::Size::Logical(LogicalSize::new(pet_w, pet_h)));
     }
 }
 
