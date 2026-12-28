@@ -21,7 +21,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     let recover = MenuItem::with_id(
         app,
         "recover_pet",
-        "找回桌宠（重新加载）",
+        "找回桌宠",
         true,
         None::<&str>,
     )
@@ -91,7 +91,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     let icon = TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
-        .tooltip("3D桌宠")
+        .tooltip("桌宠")
         .on_menu_event(|app, event| {
             handle_menu(app, event.id.as_ref());
         })
@@ -123,10 +123,11 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         toggle,
         quiet,
         icon,
+        tasks,
         last: Default::default(),
     });
     let state = app.state::<AppState>();
-    sync_reminder(app, &state.reminder.status(&state.config));
+    sync_reminder(app, &state.reminder_status());
     Ok(())
 }
 
@@ -171,6 +172,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             }
         }
         "quit" => {
+            app.state::<AppState>().backup.shutdown();
             app.state::<AppState>().config.flush_now();
             app.exit(0);
         }
@@ -181,6 +183,10 @@ fn handle_menu(app: &AppHandle, id: &str) {
 }
 
 pub fn refresh_task_label(app: &AppHandle) {
+    if let (Some(controls), Some(state)) = (app.try_state::<reminder::Controls>(), app.try_state::<AppState>()) {
+        let pending = task_repo::pending_count(&state.db.lock());
+        let _ = controls.tasks.set_text(format!("待办清单 ({pending})"));
+    }
     let _ = app.emit(
         "tray://action",
         serde_json::json!({ "action": "refresh_badge" }),

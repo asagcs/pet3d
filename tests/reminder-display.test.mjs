@@ -23,3 +23,19 @@ test('temporary pauses keep the switch on and display the reason', () => {
     assert.ok(result.detail.includes(reason))
   }
 })
+
+test('lunch and off-hours use backend pause reasons', () => {
+  const lunch = reminderDisplay({ ...on, running: false, nextAt: null, pauseReason: 'lunch', nextBoundary: 2000 }, 1000)
+  assert.match(lunch.title, /午休至/)
+  const off = reminderDisplay({ ...on, running: false, nextAt: null, pauseReason: 'offHours', nextBoundary: 3000 }, 1000)
+  assert.match(off.detail, /非工作时段/)
+})
+
+test('a manual break hides stale deadlines and preserves the switch', () => {
+  for (const enabled of [true, false]) {
+    const display = reminderDisplay({ ...on, enabled, resting: true }, 1000)
+    assert.equal(display.title, enabled ? '已开启' : '已关闭')
+    assert.match(display.detail, /休息中/)
+    assert.doesNotMatch(display.detail, /2:05/)
+  }
+})

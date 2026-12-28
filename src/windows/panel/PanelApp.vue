@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { listen } from '@tauri-apps/api/event'
+import { useSettingsStore } from '../../stores/settings'
+import type { Settings } from '../../api/types'
 import ProgressView from '../../components/ProgressView.vue'
 import { useProgress } from '../../composables/useProgress'
 import ReminderBar from '../../components/ReminderBar.vue'
@@ -21,6 +24,21 @@ const tabs = [
   { id: 'settings' as const, label: '设置' },
 ]
 
+const settingsStore = useSettingsStore()
+let stopSettings: (() => void) | undefined
+let disposed = false
+onMounted(async () => {
+  const stop = await listen<Settings>('settings://changed', ({ payload }) => {
+    settingsStore.settings = payload
+  })
+  if (disposed) stop()
+  else stopSettings = stop
+})
+onUnmounted(() => {
+  disposed = true
+  stopSettings?.()
+})
+
 function onTray(action: string) {
   if (action === 'quick_add') {
     tab.value = 'todo'
@@ -35,7 +53,7 @@ function onTray(action: string) {
   <div class="panel">
     <header>
       <div>
-        <h1>3D桌宠
+        <h1>桌宠
           <button v-if="report?.pendingId" :disabled="saving" @click="confirmBreak">我已休息</button>
         </h1>
         <ReminderBar @error="toastRef?.show($event)" />

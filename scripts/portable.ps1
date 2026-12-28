@@ -8,7 +8,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $folder = New-Item -ItemType Directory -Force -Path dist-portable
-$archive = Join-Path $folder.FullName "pet3d-$version-win-x64.zip"
+$archive = Join-Path $folder.FullName "desktop-pet-$version-win-x64.zip"
 $temporary = Join-Path $folder.FullName ([guid]::NewGuid().ToString() + '.zip')
 $zip = [IO.Compression.ZipFile]::Open($temporary, 'Create')
 try {
@@ -20,7 +20,7 @@ try {
     $assets = (Resolve-Path -LiteralPath 'src-tauri/assets').Path
     foreach ($file in Get-ChildItem -LiteralPath $assets -Recurse -File) {
         $name = 'assets/' + $file.FullName.Substring($assets.Length + 1).Replace([char]92, [char]47)
-        if ($name -notmatch '^assets/(pets|live2d)/' -or $name -match '/data/|[.]db|[.]log|/settings[.]json') { throw "Unexpected resource: $name" }
+        if ($name -notmatch '^assets/live2d/' -or $name -match '/data/|[.]db|[.]log|/settings[.]json') { throw "Unexpected resource: $name" }
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $name)
     }
 } finally {

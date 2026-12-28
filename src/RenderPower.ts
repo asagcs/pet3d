@@ -1,7 +1,7 @@
 type Battery = EventTarget & { charging: boolean }
 type BatteryNavigator = Navigator & { getBattery?: () => Promise<Battery> }
 
-// Both renderers share the same visibility, interaction and battery policy.
+// Visibility, interaction and battery policy for Live2D.
 export class RenderPower {
   private limit = 60
   private idle = false

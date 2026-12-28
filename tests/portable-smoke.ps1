@@ -3,17 +3,17 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $config = Get-Content src-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json
 $exeName = $config.productName + '.exe'
-if (Get-Process -Name @('pet3d',$config.productName) -ErrorAction SilentlyContinue) {
+if (Get-Process -Name @('pet3d','3D桌宠',$config.productName) -ErrorAction SilentlyContinue) {
     throw 'Close the running app before this isolated smoke test.'
 }
-$archive = (Resolve-Path -LiteralPath "dist-portable/pet3d-$($config.version)-win-x64.zip").Path
+$archive = (Resolve-Path -LiteralPath "dist-portable/desktop-pet-$($config.version)-win-x64.zip").Path
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
 try {
     foreach ($entry in $zip.Entries) {
         $name = $entry.FullName
         if ($name -in @($exeName, 'README.txt')) { continue }
-        if ($name -notmatch '^assets/(pets|live2d)/' -or $name -match '/data/|[.]db|[.]log|settings[.]json|[.][.]') {
+        if ($name -notmatch '^assets/live2d/' -or $name -match '/data/|[.]db|[.]log|settings[.]json|[.][.]') {
             throw "Unexpected archive entry: $name"
         }
     }

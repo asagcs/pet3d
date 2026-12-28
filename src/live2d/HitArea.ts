@@ -4,7 +4,7 @@ export interface HitAreaInfo {
   r: number
 }
 
-/** 角色包围圆：紧贴中下部的 3D 模型本体（width/height 已含 scale，不再重复缩放） */
+/** 角色包围圆：紧贴中下部的 Live2D 角色本体（width/height 已含 scale，不再重复缩放） */
 export function computeHitArea(
   width: number,
   height: number,

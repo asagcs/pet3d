@@ -1,15 +1,20 @@
 <script setup lang="ts">
+import type { AlertKind } from '../reminderQueue'
+
+const labels = { notice: '预告', break: '起身', task: '待办' }
 defineProps<{
+  kind?: AlertKind
   text: string
   visible: boolean
   flipDown?: boolean
+  warm?: boolean
 }>()
 </script>
 
 <template>
   <Transition name="bubble">
-    <div v-if="visible && text" class="bubble" :class="{ down: flipDown }" role="status">
-      <p>{{ text }}</p>
+    <div v-if="visible && text" class="bubble" :class="{ down: flipDown, warm }" role="status">
+      <p><strong v-if="kind" :class="kind">{{ labels[kind] }}</strong>{{ text }}</p>
       <i class="tail" />
     </div>
   </Transition>
@@ -35,7 +40,10 @@ defineProps<{
   top: auto;
   bottom: 4px;
 }
+.bubble strong { margin-right: 5px; color: #91dfc8; }
+.bubble .task { color: #ffd18b; }
 .bubble p {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: clamp(10px, 7vw, 12px);
   line-height: 1.35;
@@ -54,6 +62,8 @@ defineProps<{
   transform: translateX(-50%) rotate(45deg);
   border-radius: 2px;
 }
+.bubble.warm, .bubble.warm .tail { background: #4a3324; }
+.bubble.warm { color: #fff1e2; }
 .bubble.down .tail {
   bottom: auto;
   top: -6px;

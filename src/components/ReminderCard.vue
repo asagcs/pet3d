@@ -5,6 +5,7 @@ import * as ipc from '../api/ipc'
 import { useSettingsStore } from '../stores/settings'
 import HoldButton from './HoldButton.vue'
 
+const manual = new URLSearchParams(location.search).get('manual') === 'true'
 const tips = [
   ['起来走一走', '去接杯水，顺便在房间里走一圈。'],
   ['看看窗外', '站到窗边，找一找视野里最远的地方。'],
@@ -60,11 +61,11 @@ async function finish(snooze: boolean) {
     </div>
     <h1>{{ tip[0] }}</h1>
     <p>{{ tip[1] }}</p>
-    <HoldButton class="later" :duration="1000" @confirm="finish(true)">
+    <HoldButton v-if="!manual" class="later" :duration="1000" @confirm="finish(true)">
       {{ delay }} 分钟后提醒我 · 长按 1 秒
     </HoldButton>
-    <HoldButton class="skip" :duration="hold" @confirm="finish(false)">
-      {{ hold ? '长按 3 秒跳过' : '跳过本次休息' }}
+    <HoldButton class="skip" :duration="manual ? 0 : hold" @confirm="finish(false)">
+      {{ manual ? '提前结束休息' : hold ? '长按 3 秒跳过' : '跳过本次休息' }}
     </HoldButton>
     <small v-if="error" role="alert">{{ error }}</small>
   </section>

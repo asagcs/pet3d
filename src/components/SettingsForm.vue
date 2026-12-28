@@ -1,14 +1,28 @@
 <script setup lang="ts">
+import ChatOptions from './ChatOptions.vue'
+import WorkHoursOptions from './WorkHoursOptions.vue'
+import PetPlaceOptions from './PetPlaceOptions.vue'
 import BackupPanel from './BackupPanel.vue'
+import CharacterOptions from './CharacterOptions.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useSettingsStore } from '../stores/settings'
 import * as ipc from '../api/ipc'
+import { previewLine } from '../assets/dialogue'
+import { resolvePersonality } from '../assets/mood'
 
 const store = useSettingsStore()
 const msg = ref('')
 const autostartOk = ref<boolean | null>(null)
 
 const s = computed(() => store.settings)
+const personality = computed(() => resolvePersonality(s.value?.pet.personality, s.value?.pet.flirtyDialogue ?? true))
+const personalityHint = computed(() => ({
+  flirty: '语气更亲昵，适合想被陪伴的时候。',
+  daily: '轻松日常，不带撩人语气。',
+  gentle: '温柔慢节奏，先照顾情绪再提醒。',
+  proud: '嘴硬心软，会督促你起来活动。',
+}[personality.value]))
+const personalityPreview = computed(() => previewLine(personality.value, personality.value === 'flirty', 'click'))
 
 onMounted(async () => {
   await store.load()
@@ -102,6 +116,12 @@ async function resetReminder() {
         <input type="checkbox" :checked="s.reminder.advanceNotice"
           @change="save({ reminder: { advanceNotice: ($event.target as HTMLInputElement).checked } })" />
       </label>
+      <label class="row">
+        <span>到点后 3 分钟再轻提示一次</span>
+        <input type="checkbox" :checked="s.reminder.followUpNotice"
+          @change="save({ reminder: { followUpNotice: ($event.target as HTMLInputElement).checked } })" />
+      </label>
+      <WorkHoursOptions :work-hours="s.reminder.workHours" @save="save" />
       <button class="link" type="button" @click="resetReminder">重置计时</button>
     </section>
 
@@ -136,18 +156,10 @@ async function resetReminder() {
       </label>
     </section>
 
+    <CharacterOptions />
+
     <section>
       <h3>桌宠</h3>
-      <label class="row">
-        <span>外观模式</span>
-        <select
-          :value="s.pet.renderMode"
-          @change="save({ pet: { renderMode: ($event.target as HTMLSelectElement).value } })"
-        >
-          <option value="live2d">Live2D 立绘（默认）</option>
-          <option value="3d">3D 模型</option>
-        </select>
-      </label>
       <label class="row">
         <span>缩放 {{ s.pet.scale.toFixed(2) }}</span>
         <input
@@ -189,14 +201,31 @@ async function resetReminder() {
         />
       </label>
       <label class="row">
-        <span>气泡台词</span>
-        <select :value="s.pet.flirtyDialogue ? 'flirty' : 'daily'"
-          @change="save({ pet: { flirtyDialogue: ($event.target as HTMLSelectElement).value === 'flirty' } })">
+        <span>主动搭话与早晚问候</span>
+        <input type="checkbox" :disabled="!s.pet.bubbleEnabled" :checked="s.pet.smallTalk"
+          @change="save({ pet: { smallTalk: ($event.target as HTMLInputElement).checked } })" />
+      </label>
+      <ChatOptions v-if="s.pet.bubbleEnabled && s.pet.smallTalk" :chat="s.pet.chat"
+        @change="chat => save({ pet: { chat } })" />
+      <p class="hint">搭话设置不影响点击互动、久坐和待办提醒。</p>
+      <label class="row">
+        <span>悬停快捷菜单</span>
+        <input type="checkbox" :checked="s.pet.hoverMenu"
+          @change="save({ pet: { hoverMenu: ($event.target as HTMLInputElement).checked } })" />
+      </label>
+      <PetPlaceOptions :pet="s.pet" @save="save" />
+      <label class="row">
+        <span>桌宠性格</span>
+        <select :value="s.pet.personality || (s.pet.flirtyDialogue ? 'flirty' : 'daily')"
+          @change="save({ pet: { personality: ($event.target as HTMLSelectElement).value, flirtyDialogue: ($event.target as HTMLSelectElement).value === 'flirty' } })">
           <option value="flirty">微醺撩人</option>
           <option value="daily">日常陪伴</option>
+          <option value="proud">傲娇督促</option>
+          <option value="gentle">温柔治愈</option>
         </select>
       </label>
-      <p class="hint">右键桌宠，选“说句悄悄话”试一试。台词只在气泡里显示。</p>
+      <p class="hint">{{ personalityHint }} 预览：{{ personalityPreview }}</p>
+      <p class="hint">每隔约一秒点一下桌宠，第 3 次和第 5 次有特别回应。双击仍可打开面板。预览不会改变当前心情。</p>
       <label class="row">
         <span>帧率上限</span>
         <select

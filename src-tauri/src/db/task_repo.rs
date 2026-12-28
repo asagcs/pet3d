@@ -273,11 +273,29 @@ pub fn log_reminder(
     Ok(())
 }
 
+fn snapshot_before_migration(conn: &Connection, path: &str) -> Result<(), String> {
+    let version: Option<i64> = conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let Some(version) = version.filter(|v| *v < crate::db::schema::SCHEMA_VERSION) else {
+        return Ok(());
+    };
+    let target = std::path::Path::new(path).with_file_name(format!("task.before-v{}.db", crate::db::schema::SCHEMA_VERSION));
+    if target.exists() {
+        return Ok(());
+    }
+    conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])
+        .map_err(|e| format!("DB_MIGRATE: 无法保存 v{version} 迁移前快照 - {e}"))?;
+    Ok(())
+}
+
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("DB_OPEN: 无法打开数据库 - {}", e))?;
     conn.query_row("SELECT 1", [], |r| r.get::<_, i32>(0))
         .optional()
         .ok();
+    snapshot_before_migration(&conn, path)?;
     crate::db::schema::migrate(&conn)?;
     Ok(conn)
 }

@@ -68,6 +68,8 @@ onUnmounted(() => {
   <section class="bar" :class="display.tone" aria-label="久坐提醒状态">
     <div class="row">
       <strong>久坐提醒</strong>
+      <button class="resume" :disabled="!status || busy || status.resting" title="打开全屏倒计时，可提前结束"
+        @click="apply(ipc.maskShow)">{{ status?.resting ? '休息中' : '立即休息' }}</button>
       <button class="toggle" role="switch" aria-label="久坐提醒"
         :aria-checked="!!status?.enabled" :disabled="!status || busy"
         :title="status?.enabled ? '关闭久坐提醒' : '开启久坐提醒'" @click="toggle">

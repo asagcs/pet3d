@@ -13,6 +13,7 @@ pub fn show_masks(
     app: &AppHandle,
     duration_seconds: u32,
     all_displays: bool,
+    manual: bool,
 ) -> Result<(), String> {
     if app
         .webview_windows()
@@ -43,25 +44,20 @@ pub fn show_masks(
         let label = format!("mask-{}", i);
         let size = mon.size();
         let pos = mon.position();
-        let scale = mon.scale_factor();
-        let w = size.width as f64 / scale;
-        let h = size.height as f64 / scale;
-        let x = pos.x as f64 / scale;
-        let y = pos.y as f64 / scale;
 
         let win = WebviewWindowBuilder::new(
             app,
             &label,
-            WebviewUrl::App(format!("index.html?win=mask&tip={tip}").into()),
+            WebviewUrl::App(format!("index.html?win=mask&tip={tip}&manual={manual}").into()),
         )
         .title("强制休息遮罩")
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .inner_size(w, h)
-        .position(x, y)
-        .visible(true)
+        .inner_size(size.width as f64, size.height as f64)
+        .position(pos.x as f64, pos.y as f64)
+        .visible(false)
         .focused(true)
         .build()
         .map_err(|e| {
@@ -72,6 +68,15 @@ pub fn show_masks(
             }
             format!("WIN_CREATE: 遮罩窗口失败 - {}", e)
         })?;
+        // Mixed-DPI desktops keep a single physical virtual space; apply bounds after creation.
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            pos.x, pos.y,
+        )));
+        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+            size.width,
+            size.height,
+        )));
+        let _ = win.show();
 
         let app2 = app.clone();
         let label2 = label.clone();
@@ -91,6 +96,13 @@ pub fn show_masks(
     if visible {
         hide_pet(app);
     }
+    if manual {
+        if let Err(err) = task_repo::log_reminder(&app.state::<AppState>().db.lock(), "shown", None) {
+            log::warn!("记录主动休息失败: {err}");
+        }
+    }
+    let state = app.state::<AppState>();
+    let _ = crate::reminder::publish(app, &state.reminder_status());
     spawn_mask_timer(app.clone(), duration_seconds, session);
     Ok(())
 }
@@ -139,6 +151,12 @@ fn finish(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     // Only the first monitor or timer to claim this session can log an outcome.
+    // Never block the UI thread while a worker is creating native windows.
+    let gate = if expected.is_some() {
+        state.break_gate.lock()
+    } else {
+        state.break_gate.try_lock().ok_or("休息窗口正在加载，请稍后再试")?
+    };
     let Some(restore) = claim(&mut state.mask_session.lock(), expected) else {
         return Ok(());
     };
@@ -147,6 +165,7 @@ fn finish(
     } else {
         state.reminder.reset();
     }
+    drop(gate);
     for (name, window) in app.webview_windows() {
         if name.starts_with("mask-") {
             let _ = window.close();
@@ -161,7 +180,7 @@ fn finish(
         log::warn!("记录休息结果失败: {err}");
     }
     let _ = app.emit("mask://closed", serde_json::json!({"action":action}));
-    let _ = crate::reminder::publish(app, &state.reminder.status(&state.config));
+    let _ = crate::reminder::publish(app, &state.reminder_status());
     Ok(())
 }
 

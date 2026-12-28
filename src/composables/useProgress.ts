@@ -44,7 +44,7 @@ export function useProgress(notify: (text: string) => void) {
       }).catch(e => notify(String(e)))
     }
     subscriptions.push(() => { closed = true })
-    for (const event of ['reminder://fired', 'mask://closed', 'task://changed', 'progress://restored']) {
+    for (const event of ['reminder://fired', 'mask://closed', 'task://changed', 'progress://restored', 'achievement://unlocked', 'achievement://changed']) {
       register(listen(event, refresh))
     }
     register(listen<number>('progress://confirmed', ({ payload }) => {

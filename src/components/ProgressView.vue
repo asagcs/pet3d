@@ -2,9 +2,12 @@
 import { computed, ref } from 'vue'
 import type { Report } from '../api/progress'
 import { friendship } from '../assets/friendship'
+import { visibleRewards } from '../assets/achievements'
+import AchievementList from './AchievementList.vue'
 
 const props = defineProps<{ report: Report }>()
 const bond = computed(() => friendship(props.report.points))
+const rewards = computed(() => visibleRewards(props.report.achievements))
 const selected = ref('')
 const today = computed(() => props.report.days[props.report.days.length - 1]!)
 const day = computed(() => props.report.days.find(d => d.date === selected.value) ?? today.value)
@@ -19,7 +22,7 @@ const metrics = {
 
 <template>
   <section class="bond">
-    <h2>{{ bond.current.name }}<span>亲密度 {{ report.points }}</span></h2>
+    <h2><b>{{ bond.current.name }}<em v-if="rewards.has('badge')" title="起身第一步纪念徽章">★</em><i v-if="rewards.has('title')">规律同行</i></b><span>亲密度 {{ report.points }}</span></h2>
     <progress :value="bond.fraction" max="1" />
     <p v-if="bond.next">再确认 {{ bond.next.points - report.points }} 次休息，解锁「{{ bond.next.name }}」</p>
     <p v-else>所有台词都已解锁，亲密度会继续累计。</p>
@@ -28,6 +31,7 @@ const metrics = {
       <p v-for="line in bond.lines" :key="line">「{{ line }}」</p>
     </details>
   </section>
+  <AchievementList v-if="report.achievements?.length" :list="report.achievements" />
   <section>
     <h2>休息日历<span>最近 35 天</span></h2>
     <div class="calendar">
@@ -66,5 +70,7 @@ button.some { background: #a4dfcc; color: #10362c; }
 button.many { background: #236c58; color: white; }
 button[aria-pressed=true], button:hover { outline: 2px solid var(--accent); }
 .metrics { grid-template-columns: repeat(3, 1fr); row-gap: 10px; }
+em { margin-left: 6px; color: #ffd18b; font-style: normal; }
+i { margin-left: 8px; padding: 2px 6px; border-radius: 6px; background: #2f5a50; font-size: 11px; font-style: normal; font-weight: 400; }
 strong { display: block; font-size: 18px; color: var(--text); }
 </style>

@@ -1,12 +1,13 @@
 import { onUnmounted } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { LogicalPosition } from '@tauri-apps/api/dpi'
+import { PhysicalPosition } from '@tauri-apps/api/dpi'
 import * as ipc from '../api/ipc'
 
 export function usePetDrag(opts: {
   onDragStart?: () => void
   onDragEnd?: () => void
   isInteractiveTarget?: (el: EventTarget | null) => boolean
+  locked?: () => boolean
 }) {
   let down: { x: number; y: number } | null = null
   let dragging = false
@@ -14,6 +15,7 @@ export function usePetDrag(opts: {
 
   async function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return
+    if (opts.locked?.()) return
     if (opts.isInteractiveTarget?.(e.target)) return
     down = { x: e.clientX, y: e.clientY }
     dragging = false
@@ -45,14 +47,9 @@ export function usePetDrag(opts: {
       try {
         const win = getCurrentWindow()
         const pos = await win.outerPosition()
-        const scale = await win.scaleFactor()
-        const x = Math.round(pos.x / scale)
-        const y = Math.round(pos.y / scale)
-        // 越界吸附：若超出任一显示器，交给下一次 place；此处先存
-        await ipc.petSavePosition(x, y)
-        // 简单吸附：负坐标拉回
-        if (x < -20 || y < -20) {
-          await win.setPosition(new LogicalPosition(Math.max(0, x), Math.max(0, y)))
+        const saved = await ipc.petSavePosition(pos.x, pos.y)
+        if (saved.x != null && saved.y != null && (saved.x !== pos.x || saved.y !== pos.y)) {
+          await win.setPosition(new PhysicalPosition(saved.x, saved.y))
         }
       } catch (e) {
         console.warn('保存位置失败', e)

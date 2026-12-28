@@ -1,6 +1,5 @@
 #[cfg(windows)]
 pub fn start(app: tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{
             RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F9,
@@ -28,22 +27,9 @@ pub fn start(app: tauri::AppHandle) {
             if msg.message != WM_HOTKEY || msg.wParam != 1 {
                 continue;
             }
-            if app
-                .webview_windows()
-                .keys()
-                .any(|label| label.starts_with("mask-"))
-            {
-                continue;
+            if let Err(err) = open(&app) {
+                log::warn!("无法打开待办: {err}");
             }
-            if let Err(err) = crate::windows::show_panel(&app) {
-                log::warn!("无法打开待办: {}", err);
-                continue;
-            }
-            let _ = app.emit_to(
-                "panel",
-                "tray://action",
-                serde_json::json!({"action":"quick_add"}),
-            );
         }
         // SAFETY: release the hotkey on the registering thread.
         unsafe {
@@ -54,3 +40,27 @@ pub fn start(app: tauri::AppHandle) {
 
 #[cfg(not(windows))]
 pub fn start(_: tauri::AppHandle) {}
+
+#[tauri::command]
+pub async fn quick_task(app: tauri::AppHandle) -> Result<(), String> {
+    open(&app)
+}
+
+fn open(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    if app
+        .state::<crate::state::AppState>()
+        .mask_session
+        .lock()
+        .is_some()
+    {
+        return Err("请先结束休息".into());
+    }
+    crate::windows::show_panel(app).map_err(|e| e.to_string())?;
+    app.emit_to(
+        "panel",
+        "tray://action",
+        serde_json::json!({"action":"quick_add"}),
+    )
+    .map_err(|e| e.to_string())
+}

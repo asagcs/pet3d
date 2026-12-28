@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
@@ -59,6 +59,9 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
                   WHERE status=0 AND deleted_at IS NULL AND notified=0;
             ").map_err(|e| e.to_string())?;
         }
+        if version < 3 {
+            crate::achievements::create_tables(&tx).map_err(|e| format!("DB_MIGRATE: 成就迁移失败 - {e}"))?;
+        }
         tx.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -66,7 +69,9 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("DB_MIGRATE: 写入版本失败 - {}", e))?;
         tx.commit().map_err(|e| e.to_string())?;
-        log::info!("数据库迁移完成: schema_version={}", SCHEMA_VERSION);
+        if conn.path().is_some_and(|p| !p.is_empty()) {
+            log::info!("数据库迁移完成: schema_version={}", SCHEMA_VERSION);
+        }
     }
 
     Ok(())

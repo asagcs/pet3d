@@ -1,7 +1,7 @@
 [package]
 name = "pet3d"
-version = "0.2.3"
-description = "3D桌宠桌面应用"
+version = "1.0.0"
+description = "桌宠桌面应用"
 authors = ["you"]
 edition = "2021"
 

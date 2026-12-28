@@ -4,33 +4,34 @@ import { FrameProbe } from '../../FrameProbe'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Menu } from '@tauri-apps/api/menu'
 import { listen } from '@tauri-apps/api/event'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import PetQuickMenu from '../../components/PetQuickMenu.vue'
+import { useHoverMenu } from '../../composables/useHoverMenu'
+import { usePetMood } from '../../composables/usePetMood'
 import Bubble from '../../components/Bubble.vue'
 import TrayMenuBridge from '../../components/TrayMenuBridge.vue'
 import * as ipc from '../../api/ipc'
-import type { Settings } from '../../api/types'
+import type { CharacterView, Settings } from '../../api/types'
+import { availableActions, BUILTIN_CHARACTER, createSwitchGate } from '../../live2d/character'
+import { chatStorage, createChatClock, createTaps } from '../../assets/companion'
 import { createDialogue } from '../../assets/dialogue'
+import { rewardGreetings } from '../../assets/achievements'
+import { resolvePersonality } from '../../assets/mood'
 import { useClickThrough } from '../../composables/useClickThrough'
 import { usePetDrag } from '../../composables/usePetDrag'
 import { usePetFriendship } from '../../composables/usePetFriendship'
 import { usePetRoutine } from '../../composables/usePetRoutine'
+import { clickReaction } from '../../live2d/reactions'
 import type { Live2DRenderer } from '../../live2d/Live2DRenderer'
 import { usePetStore } from '../../stores/pet'
 import { useSettingsStore } from '../../stores/settings'
-import type { PetRenderer } from '../../three/PetRenderer'
-
-const BASE_3D = { width: 136, height: 160 }
 const BASE_2D = { width: 210, height: 260 }
-
-function baseSizeOf(mode: 'live2d' | '3d') {
-  return mode === '3d' ? BASE_3D : BASE_2D
-}
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const settingsStore = useSettingsStore()
 const petStore = usePetStore()
-const renderMode = ref<'live2d' | '3d'>('live2d')
+const loadFailed = ref(false)
 const width = ref(BASE_2D.width)
 const height = ref(BASE_2D.height)
 const scale = ref(1)
@@ -38,137 +39,195 @@ const frameMode = ref(false)
 const clickThrough = ref(true)
 const bubbleEnabled = ref(true)
 const maxFps = ref(60)
+const opacity = ref(1)
+const positionLocked = ref(false)
 
 const probe = new FrameProbe(() => { void ipc.frameOk() })
 let renderGeneration = 0
-let renderer3d: PetRenderer | null = null
 let renderer2d: Live2DRenderer | null = null
 let unsubs: Array<() => void> = []
+const switchGate = createSwitchGate()
+let activeCharacter: CharacterView = BUILTIN_CHARACTER
 
 // Short windows have too little space above the eyes for a wrapped line.
 const flipBubble = computed(() => height.value < 230)
 
-function playMotion(
-  name: string,
-  opts?: { loop?: boolean; priority?: number },
-) {
-  if (renderer2d) {
-    renderer2d.play(name)
-  } else if (renderer3d) {
-    const mapped = name === 'tap_head' || name === 'finish' ? 'click_happy' : name
-    renderer3d.anim?.play(mapped, opts)
-  }
+function playMotion(name: string) {
+  renderer2d?.play(name)
 }
 
 function setVisualOffsetX(x: number) {
-  if (renderer2d) {
-    renderer2d.setVisualOffsetX(x)
-  } else {
-    renderer3d?.setVisualOffsetX(x)
-  }
+  renderer2d?.setVisualOffsetX(x)
 }
 
 function resizeRenderer() {
   renderer2d?.resize()
-  renderer3d?.resize()
 }
 
-function disposeRenderers() {
-  renderer2d?.dispose()
-  renderer2d = null
-  renderer3d?.dispose()
-  renderer3d = null
+const canvasKey = ref(0)
+let mounting: Promise<unknown> = Promise.resolve()
+
+function mountRenderer(character: CharacterView = activeCharacter) {
+  const run = mounting.then(() => mountNow(character))
+  mounting = run.catch(() => false)
+  return run
 }
 
-async function mountRenderer(mode: 'live2d' | '3d') {
-  const generation = ++renderGeneration
-  disposeRenderers()
-  renderMode.value = mode
-  await nextTick()
-  if (generation !== renderGeneration) return
-  const canvas = canvasRef.value
-  if (!canvas) return
-
-  if (mode === 'live2d') {
+async function mountNow(character: CharacterView) {
+  const generation = renderGeneration
+  if (renderer2d) {
     try {
-      const { Live2DRenderer } = await import('../../live2d/Live2DRenderer')
-      if (generation !== renderGeneration) return
-      const live2d = new Live2DRenderer(canvas, probe)
-      renderer2d = live2d
-      live2d.setMaxFps(maxFps.value)
-      await live2d.load('/live2d/models/Mao/Mao.model3.json')
+      await renderer2d.replace(character.modelUrl, character)
+    } catch (err) {
+      console.error('Live2D 切换失败', err)
+      return false
+    }
+    if (generation !== renderGeneration) return false
+    activeCharacter = character
+    probe.request()
+    return true
+  }
+  loadFailed.value = false
+  await nextTick()
+  const canvas = canvasRef.value
+  if (!canvas) return false
+  try {
+    const { Live2DRenderer } = await import('../../live2d/Live2DRenderer')
+    if (generation !== renderGeneration) return false
+    renderer2d = new Live2DRenderer(canvas, probe)
+    renderer2d.setMaxFps(maxFps.value)
+    renderer2d.setVisible(visible)
+    await renderer2d.load(character.modelUrl, character)
+    if (generation !== renderGeneration) return false
+    activeCharacter = character
+    probe.request()
+    return true
+  } catch (err) {
+    if (generation !== renderGeneration) return false
+    console.error('Live2D 加载失败', err)
+    await renderer2d?.dispose()
+    renderer2d = null
+    // A disposed WebGL context cannot be reused on the same canvas.
+    canvasKey.value++
+    loadFailed.value = true
+    return false
+  }
+}
+
+let committed: CharacterView = BUILTIN_CHARACTER
+
+async function switchCharacter(next: CharacterView) {
+  const token = switchGate.begin()
+  const ok = await mountRenderer(next)
+  if (!switchGate.accept(token)) return
+  if (ok && switchGate.commit(next.id, token)) {
+    const previous = committed
+    committed = next
+    try {
+      await ipc.characterCommitSwitch(next.id)
       return
     } catch (err) {
-      if (generation !== renderGeneration) return
-      console.warn('[PetApp] Live2D 加载失败，自动回退到 3D 模式:', err)
-      disposeRenderers()
-      renderMode.value = '3d'
-      await nextTick()
+      committed = previous
+      console.error(err)
     }
   }
+  if (!switchGate.accept(token)) return
+  await mountRenderer(committed)
+  void ipc.characterSwitchFailed(next.id).catch(() => {})
+}
 
-  if (generation === renderGeneration && canvasRef.value) {
-    const { PetRenderer } = await import('../../three/PetRenderer')
-    if (generation !== renderGeneration) return
-    const r3d = new PetRenderer(canvasRef.value, probe)
-    r3d.setMaxFps(maxFps.value)
-    renderer3d = r3d
-    await r3d.load('default')
-  }
+async function followCharacter(next: CharacterView | null) {
+  if (!next || next.id === committed.id && next.modelUrl === committed.modelUrl) return
+  switchGate.cancel()
+  committed = next
+  if (!await mountRenderer(next)) location.reload()
+}
+
+function retry() {
+  location.reload()
 }
 
 function applySettings(s: Settings) {
-  const mode = s.pet.renderMode ?? 'live2d'
-  const base = baseSizeOf(mode)
   scale.value = s.pet.scale
   frameMode.value = s.pet.frameMode
   clickThrough.value = s.pet.clickThrough
   bubbleEnabled.value = s.pet.bubbleEnabled
   maxFps.value = s.pet.maxFps
-  width.value = Math.round(base.width * scale.value)
-  height.value = Math.round(base.height * scale.value)
+  opacity.value = s.pet.opacity ?? 1
+  positionLocked.value = !!s.pet.positionLocked
+  width.value = Math.round(BASE_2D.width * scale.value)
+  height.value = Math.round(BASE_2D.height * scale.value)
   renderer2d?.setMaxFps(maxFps.value)
-  renderer3d?.setMaxFps(maxFps.value)
   resizeRenderer()
 }
 
 const drag = usePetDrag({
+  locked: () => positionLocked.value,
   onDragStart: () => {
     petStore.dragging = true
-    playMotion('drag', { loop: true, priority: 80 })
+    interact('drag')
   },
   onDragEnd: () => {
     petStore.dragging = false
-    playMotion('idle', { loop: true })
+    if (!showingReminder()) interact('idle')
   },
 })
 
 const { dragging, menuOpen } = storeToRefs(petStore)
 
+const hover = useHoverMenu(() => loadFailed.value || !settingsStore.settings?.pet.hoverMenu || dragging.value || menuOpen.value || petStore.bubbleVisible || !!status.value?.fullscreen)
+const quick = hover.open
+watch(() => petStore.bubbleVisible, visible => { if (visible) hover.close() })
 useClickThrough({
   enabled: clickThrough,
   width,
   height,
   dragging,
-  menuOpen,
+  menuOpen: computed(() => menuOpen.value || quick.value),
 })
 
+let withUnlocked = (lines: string[]) => lines
+const { mood, line, apply } = usePetMood(
+  () => settingsStore.settings?.pet.personality,
+  createDialogue(
+    () => resolvePersonality(
+      settingsStore.settings?.pet.personality,
+      settingsStore.settings?.pet.flirtyDialogue ?? true,
+    ),
+    lines => withUnlocked(lines),
+    (style, scene) => bond.rewards.value.has('greeting') ? rewardGreetings[style]?.[scene] : undefined,
+  ),
+  () => ({ id: activeCharacter.id, actions: availableActions(activeCharacter) }),
+)
 const bond = usePetFriendship(
-  text => { if (bubbleEnabled.value) petStore.showBubble(text, 4000) },
-  () => playMotion('finish', { loop: false }),
+  text => { if (bubbleEnabled.value && !showingReminder()) petStore.showBubble(text, 4000) },
+  () => { if (!showingReminder()) { apply('finish'); interact('finish') } },
+  {
+    busy: () => !visible || showingReminder() || petStore.bubbleVisible || petStore.dragging ||
+      petStore.menuOpen || quick.value || !!status.value?.resting || !!status.value?.fullscreen ||
+      !!status.value?.quietUntil || !!status.value?.away,
+    show: text => { if (bubbleEnabled.value) petStore.showBubble(text, 4500) },
+  },
 )
+withUnlocked = bond.withUnlocked
 
-const line = createDialogue(
-  () => settingsStore.settings?.pet.flirtyDialogue ?? true,
-  bond.withUnlocked,
-)
+const chatClock = createChatClock()
+const tap = createTaps()
+let visible = true
 
-const { scheduleIdle, status } = usePetRoutine({
+const { scheduleIdle, status, interact, taskDue, showingReminder } = usePetRoutine({
   line,
+  apply,
   playMotion,
   setVisualOffsetX,
-  say: message => {
-    if (bubbleEnabled.value) petStore.showBubble(message, 3500)
+  say: (message, ms = 3500, kind) => {
+    if (bubbleEnabled.value) petStore.showBubble(message, ms, kind)
+  },
+  chat() {
+    if (!visible || quick.value || petStore.bubbleVisible || !bubbleEnabled.value ||
+        !settingsStore.settings?.pet.smallTalk) return
+    const scene = chatClock(new Date(), status.value, chatStorage(), settingsStore.settings.pet.chat)
+    if (scene) petStore.showBubble(line(scene), 4500)
   },
   soundEnabled: () => settingsStore.settings?.reminder.sound ?? true,
 })
@@ -180,17 +239,22 @@ function onPointerMove(e: PointerEvent) {
   }
 }
 
-async function onClick(e: MouseEvent) {
-  if (drag.shouldSuppressClick()) return
-  let kind: 'tap_head' | 'click_happy' | 'click_annoyed' = 'click_happy'
-  if (renderer2d) {
-    kind = renderer2d.onClick(e.clientX, e.clientY)
-  } else {
-    kind = renderer3d?.anim?.onClick() ?? 'click_happy'
-  }
-  if (!bubbleEnabled.value) return
-  const scene = kind === 'click_annoyed' ? 'annoyed' : kind === 'tap_head' ? 'head' : 'click'
-  petStore.showBubble(line(scene), 3500)
+function whisper() {
+  if (showingReminder()) return
+  apply('whisper')
+  interact('whisper')
+  if (bubbleEnabled.value) petStore.showBubble(line('whisper'), 4500)
+}
+
+function onClick(e: MouseEvent) {
+  if (!renderer2d || drag.shouldSuppressClick() || showingReminder()) return
+  const response = tap(performance.now(), e.detail)
+  if (e.detail > 1) return
+  const kind = clickReaction(renderer2d.hitsHead(e.clientX, e.clientY), response)
+  const scene = response ?? (kind === 'click_annoyed' ? 'annoyed' : kind === 'tap_head' ? 'head' : 'click')
+  const decision = apply(scene)
+  interact(decision.action)
+  if (bubbleEnabled.value) petStore.showBubble(line(scene), 3500)
 }
 
 async function onDblClick() {
@@ -205,8 +269,6 @@ async function onDblClick() {
 async function onContextMenu(e: MouseEvent) {
   e.preventDefault()
   petStore.menuOpen = true
-  const nextMode = renderMode.value === 'live2d' ? '3d' : 'live2d'
-  const switchLabel = nextMode === 'live2d' ? '切换为 Live2D 立绘' : '切换为 3D 模型'
   try {
     const current = status.value ?? await ipc.reminderStatus()
     const display = reminderDisplay(current)
@@ -233,21 +295,14 @@ async function onContextMenu(e: MouseEvent) {
         },
         {
           id: 'whisper',
-          text: bubbleEnabled.value ? '说句悄悄话' : '说句悄悄话（请先开启气泡）',
-          enabled: bubbleEnabled.value,
-          action: () => petStore.showBubble(line('whisper'), 4500),
+          text: '说句悄悄话',
+          enabled: true,
+          action: whisper,
         },
         {
           id: 'confirm_break',
           text: '我已休息',
           action: bond.confirm,
-        },
-        {
-          id: 'switch_mode',
-          text: switchLabel,
-          action: () => {
-            void settingsStore.patch({ pet: { renderMode: nextMode } })
-          },
         },
         {
           id: 'hide',
@@ -276,11 +331,10 @@ async function onContextMenu(e: MouseEvent) {
 async function onWheel(e: WheelEvent) {
   if (!e.ctrlKey) return
   e.preventDefault()
-  const base = baseSizeOf(renderMode.value)
   const next = Math.min(1.6, Math.max(0.6, scale.value + (e.deltaY > 0 ? -0.05 : 0.05)))
   scale.value = Number(next.toFixed(2))
-  width.value = Math.round(base.width * scale.value)
-  height.value = Math.round(base.height * scale.value)
+  width.value = Math.round(BASE_2D.width * scale.value)
+  height.value = Math.round(BASE_2D.height * scale.value)
   await ipc.petSetScale(scale.value)
   resizeRenderer()
 }
@@ -295,23 +349,37 @@ onMounted(async () => {
   const s = settingsStore.settings!
   applySettings(s)
 
-  await mountRenderer(s.pet.renderMode ?? 'live2d')
+  try {
+    activeCharacter = await ipc.characterActive()
+  } catch {
+    activeCharacter = BUILTIN_CHARACTER
+  }
+  committed = activeCharacter
+  if (!await mountRenderer(activeCharacter) && activeCharacter.id !== BUILTIN_CHARACTER.id) {
+    activeCharacter = BUILTIN_CHARACTER
+    if (await mountRenderer(BUILTIN_CHARACTER)) {
+      committed = BUILTIN_CHARACTER
+      await ipc.characterCommitSwitch(BUILTIN_CHARACTER.id).catch(e => console.error(e))
+    }
+  }
   unsubs.push(await listen<boolean>('pet://visibility', ({ payload }) => {
+    visible = payload
+    if (!payload) {
+      hover.close()
+      petStore.hideBubble()
+    }
     if (payload) probe.request()
     renderer2d?.setVisible(payload)
-    renderer3d?.setVisible(payload)
   }))
   await ipc.petReady()
-  scheduleIdle()
+  if (!loadFailed.value) scheduleIdle()
 
   unsubs.push(
-    await listen<string>('task://due', ({ payload }) => {
-      playMotion('remind', { loop: false })
-      if (bubbleEnabled.value) petStore.showBubble(payload, 6000)
-    }),
+    await listen<string>('task://due', ({ payload }) => taskDue(payload)),
     await listen<{ kind: string }>('pet://reaction', (ev) => {
-      if (ev.payload.kind === 'finish') {
-        playMotion('finish', { loop: false })
+      if (ev.payload.kind === 'finish' && !showingReminder()) {
+        apply('finish')
+        interact('finish')
         if (bubbleEnabled.value) petStore.showBubble(line('finish'), 3500)
       }
     }),
@@ -320,24 +388,30 @@ onMounted(async () => {
   unsubs.push(
     await listen<Settings>('settings://changed', async (ev) => {
       const next = ev.payload
-      if (!next.pet.bubbleEnabled || next.pet.flirtyDialogue !== settingsStore.settings?.pet.flirtyDialogue) {
+      const styleChanged = next.pet.personality !== settingsStore.settings?.pet.personality ||
+        next.pet.flirtyDialogue !== settingsStore.settings?.pet.flirtyDialogue
+      if (!next.pet.bubbleEnabled || (styleChanged && !showingReminder())) {
         petStore.hideBubble()
       }
+      if (!next.pet.hoverMenu) hover.close()
       settingsStore.settings = next
-      const modeChanged = next.pet.renderMode !== renderMode.value
       applySettings(next)
-      if (modeChanged) {
-        await mountRenderer(next.pet.renderMode)
-      }
+    }),
+    await listen<CharacterView>('character://prepare', ({ payload }) => {
+      void switchCharacter(payload)
+    }),
+    await listen<CharacterView | null>('character://changed', ({ payload }) => {
+      void followCharacter(payload)
     }),
   )
 })
 
 onUnmounted(() => {
+  switchGate.cancel()
   renderGeneration++
   window.removeEventListener('resize', onWindowResize)
   unsubs.forEach((u) => u())
-  disposeRenderers()
+  void renderer2d?.dispose()
 })
 </script>
 
@@ -345,21 +419,27 @@ onUnmounted(() => {
   <div
     class="pet-root"
     :class="{ frame: frameMode }"
-    @pointerdown="drag.onPointerDown"
+    @pointerenter="hover.enter" @pointerleave="hover.close"
+    @pointerdown="hover.close(); drag.onPointerDown($event)"
     @pointermove="onPointerMove"
     @pointerup="drag.onPointerUp"
     @click="onClick"
     @dblclick="onDblClick"
-    @contextmenu="onContextMenu"
+    @contextmenu="hover.close(); onContextMenu($event)"
     @wheel="onWheel"
   >
-    <Bubble :text="petStore.bubbleText" :visible="petStore.bubbleVisible" :flip-down="flipBubble" />
-    <canvas :key="renderMode" ref="canvasRef" class="canvas" />
+    <Bubble :warm="bond.rewards.value.has('bubble_color')" :kind="petStore.bubbleKind" :text="petStore.bubbleText" :visible="petStore.bubbleVisible" :flip-down="flipBubble" />
+    <button v-if="loadFailed" class="retry" @pointerdown.stop @click.stop="retry">加载失败，点击重试</button>
+    <canvas v-show="!loadFailed" :key="canvasKey" ref="canvasRef" class="canvas" :style="{ opacity }" />
+    <PetQuickMenu v-if="quick" :status="status"
+      :mood="status?.away ? '打盹中' : mood || '陪伴中'" @close="hover.close"
+      @whisper="whisper" />
     <TrayMenuBridge />
   </div>
 </template>
 
 <style scoped>
+.retry { position: absolute; top: 55%; left: 10%; width: 80%; background: #203138; color: white; border: none; border-radius: 10px; padding: 8px; }
 .pet-root {
   width: 100%;
   height: 100%;

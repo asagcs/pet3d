@@ -24,6 +24,7 @@ pub struct Report {
     days: Vec<Day>,
     points: u32,
     pending_id: Option<i64>,
+    achievements: Vec<crate::achievements::View>,
 }
 
 // Only the newest reminder can be confirmed. A timeout leaves it eligible,
@@ -88,6 +89,7 @@ fn report(db: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Report> {
         days,
         points,
         pending_id: pending(db, now)?,
+        achievements: crate::achievements::views(db)?,
     })
 }
 
@@ -96,7 +98,12 @@ pub fn progress_report(state: State<AppState>) -> Result<Report, String> {
     report(&state.db.lock(), Utc::now()).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn confirm(db: &Connection, id: i64) -> Result<u32, String> {
+    confirm_and_unlock(db, id).map(|(points, _)| points)
+}
+
+pub(crate) fn confirm_and_unlock(db: &Connection, id: i64) -> Result<(u32, Vec<String>), String> {
     let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
     if pending(&tx, Utc::now()).map_err(|e| e.to_string())? != Some(id) {
         return Err("本次提醒已处理或超过 30 分钟".into());
@@ -109,8 +116,21 @@ fn confirm(db: &Connection, id: i64) -> Result<u32, String> {
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
+    let unlocked = crate::achievements::evaluate(&tx, "confirm", Utc::now()).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(points)
+    Ok((points, unlocked))
+}
+
+#[tauri::command]
+pub fn achievement_set_enabled(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::achievements::set_enabled(&state.db.lock(), &id, enabled)?;
+    let _ = app.emit("achievement://changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -118,9 +138,13 @@ pub fn reminder_ack(app: AppHandle, state: State<AppState>, id: i64) -> Result<(
     if state.mask_session.lock().is_some() {
         return Err("请在遮罩结束后确认".into());
     }
-    let points = confirm(&state.db.lock(), id)?;
+    let (points, unlocked) = confirm_and_unlock(&state.db.lock(), id)?;
     state.reminder.reset();
-    let _ = crate::reminder::publish(&app, &state.reminder.status(&state.config));
+    state.reminder.cancel_follow_up();
+    let _ = crate::reminder::publish(&app, &state.reminder_status());
     let _ = app.emit("progress://confirmed", points);
+    if !unlocked.is_empty() {
+        let _ = app.emit("achievement://unlocked", unlocked);
+    }
     Ok(())
 }

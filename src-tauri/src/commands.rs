@@ -30,6 +30,7 @@ pub fn pet_ready(app: AppHandle, state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn app_quit(app: AppHandle, state: State<AppState>) {
+    state.backup.shutdown();
     state.config.flush_now();
     app.exit(0);
 }
@@ -40,7 +41,11 @@ pub fn settings_get(state: State<AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Result<Settings, String> {
+pub fn settings_set(app: AppHandle, state: State<AppState>, mut patch: Value) -> Result<Settings, String> {
+    // The active character only changes through a committed switch or a restore.
+    if let Some(map) = patch.as_object_mut() {
+        map.remove("activeCharacterId");
+    }
     let prev = state.config.get();
     let next = state.config.patch(patch)?;
     state.config.persist()?;
@@ -51,10 +56,21 @@ pub fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Res
     {
         if next.reminder.enabled {
             state.reminder.start(next.reminder.interval_minutes);
+            state.reminder.apply_work_hours(&next.reminder.work_hours);
         } else {
             state.reminder.stop();
         }
-        let _ = crate::reminder::publish(&app, &state.reminder.status(&state.config));
+        let _ = crate::reminder::publish(&app, &state.reminder_status());
+    } else if next.reminder.work_hours != prev.reminder.work_hours
+        || next.reminder.follow_up_notice != prev.reminder.follow_up_notice
+    {
+        if next.reminder.enabled {
+            state.reminder.apply_work_hours(&next.reminder.work_hours);
+        }
+        if !next.reminder.follow_up_notice {
+            state.reminder.cancel_follow_up();
+        }
+        let _ = crate::reminder::publish(&app, &state.reminder_status());
     }
 
     if next.system.auto_start != prev.system.auto_start {
@@ -63,17 +79,21 @@ pub fn settings_set(app: AppHandle, state: State<AppState>, patch: Value) -> Res
 
     if let Some(pet) = app.get_webview_window("pet") {
         let _ = pet.set_always_on_top(next.pet.always_on_top);
-        let (base_w, base_h) = windows::pet_base_size(&next.pet.render_mode);
+        let (base_w, base_h) = windows::PET_SIZE;
         let w = base_w * next.pet.scale;
         let h = base_h * next.pet.scale;
         let _ = pet.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
-        // 切换 2D/3D 尺寸变化且未手动固定位置时，重新贴合右下角工作区（任务栏上方）
-        if next.pet.render_mode != prev.pet.render_mode
-            && next.pet.position.x.is_none()
-            && next.pet.position.y.is_none()
-        {
-            windows::place_pet_default(&app);
+        if next.pet.scale != prev.pet.scale {
+            crate::pet_place::after_scale(&app);
         }
+    }
+
+    if next.pet.scale != prev.pet.scale
+        || next.pet.opacity != prev.pet.opacity
+        || next.pet.personality != prev.pet.personality
+        || next.pet.flirty_dialogue != prev.pet.flirty_dialogue
+    {
+        let _ = crate::characters::sync_active_prefs(&state.paths.data_dir, &next);
     }
 
     let _ = app.emit("settings://changed", &next);
@@ -98,17 +118,20 @@ pub fn autostart_set(app: AppHandle, state: State<AppState>, enabled: bool) -> R
 
 #[tauri::command]
 pub fn reminder_status(state: State<AppState>) -> ReminderStatus {
-    state.reminder.status(&state.config)
+    state.reminder_status()
 }
 
 #[tauri::command]
 pub fn reminder_start(app: AppHandle, state: State<AppState>, interval_minutes: u32) -> Result<(), String> {
     state.reminder.start(interval_minutes);
+    state
+        .reminder
+        .apply_work_hours(&state.config.get().reminder.work_hours);
     state.config.patch(serde_json::json!({
         "reminder": { "enabled": true, "intervalMinutes": interval_minutes }
     }))?;
     state.config.flush_now();
-    let _ = crate::reminder::publish(&app, &state.reminder.status(&state.config));
+    let _ = crate::reminder::publish(&app, &state.reminder_status());
     Ok(())
 }
 
@@ -119,7 +142,7 @@ pub fn reminder_stop(app: AppHandle, state: State<AppState>) -> Result<(), Strin
         .config
         .patch(serde_json::json!({ "reminder": { "enabled": false } }))?;
     state.config.flush_now();
-    let _ = crate::reminder::publish(&app, &state.reminder.status(&state.config));
+    let _ = crate::reminder::publish(&app, &state.reminder_status());
     Ok(())
 }
 
@@ -131,13 +154,18 @@ pub fn reminder_snooze(app: AppHandle, minutes: u32) -> Result<(), String> {
 #[tauri::command]
 pub fn reminder_reset(app: AppHandle, state: State<AppState>) {
     state.reminder.reset();
-    let _ = crate::reminder::publish(&app, &state.reminder.status(&state.config));
+    let _ = crate::reminder::publish(&app, &state.reminder_status());
 }
 
 #[tauri::command]
-pub fn mask_show(app: AppHandle, state: State<AppState>, duration_seconds: u32) -> Result<(), String> {
-    let all = state.config.get().lock.mask_all_displays;
-    windows::show_masks(&app, duration_seconds, all)
+pub async fn mask_show(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let _gate = state.break_gate.try_lock().ok_or("正在处理提醒，请稍后再试")?;
+    if state.mask_session.lock().is_some() {
+        return Err("已经在休息中".into());
+    }
+    let settings = state.config.get();
+    windows::show_masks(&app, settings.reminder.duration_seconds, settings.lock.mask_all_displays, true)
 }
 
 #[tauri::command]
@@ -167,26 +195,45 @@ pub fn pet_set_ignore_cursor(
 }
 
 #[tauri::command]
-pub fn pet_save_position(state: State<AppState>, x: i32, y: i32) {
-    state.config.set_position(x, y);
+pub fn pet_save_position(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+) -> Result<crate::config::PetPosition, String> {
+    crate::pet_place::save_user_position(&app, x, y)
 }
 
 #[tauri::command]
 pub fn pet_set_scale(app: AppHandle, state: State<AppState>, scale: f64) -> Result<(), String> {
     state.config.set_scale(scale);
-    let render_mode = state.config.get().pet.render_mode;
-    if let Some(pet) = app.get_webview_window("pet") {
-        let s = scale.clamp(0.6, 1.6);
-        let (base_w, base_h) = windows::pet_base_size(&render_mode);
-        let _ = pet.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-            base_w * s,
-            base_h * s,
-        )));
-    }
+    let next = state.config.get();
+    let _ = crate::characters::sync_active_prefs(&state.paths.data_dir, &next);
+    crate::pet_place::after_scale(&app);
+    let _ = app.emit_to("panel", "settings://changed", &next);
     Ok(())
 }
 
 #[tauri::command]
-pub fn panel_show(app: AppHandle) -> Result<(), String> {
+pub fn pet_list_monitors(app: AppHandle) -> Vec<crate::pet_place::MonitorView> {
+    crate::pet_place::list_monitors(&app)
+}
+
+#[tauri::command]
+pub fn pet_place_on_monitor(
+    app: AppHandle,
+    monitor_id: Option<String>,
+    reset: bool,
+) -> Result<crate::config::PetPosition, String> {
+    crate::pet_place::place_on_monitor(&app, monitor_id.as_deref(), reset)
+}
+
+#[tauri::command]
+pub fn pet_recover(app: AppHandle) -> Result<(), String> {
+    crate::pet_health::recover(&app)
+}
+
+// Creating a WebView2 window inside a synchronous command deadlocks on Windows.
+#[tauri::command]
+pub async fn panel_show(app: AppHandle) -> Result<(), String> {
     windows::show_panel(&app)
 }

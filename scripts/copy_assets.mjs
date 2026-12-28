@@ -16,8 +16,4 @@ function syncDir(relSrc, relDest) {
   console.log(`已拷贝 ${relSrc} -> ${relDest}`)
 }
 
-syncDir('src-tauri/assets/pets', 'public/pets')
 syncDir('src-tauri/assets/live2d', 'public/live2d')
-
-// 可选后处理：
-// npx @gltf-transform/cli optimize pet_raw.glb pet.glb --texture-compress webp --compress meshopt

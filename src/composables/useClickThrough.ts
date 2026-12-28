@@ -1,6 +1,6 @@
 import { watch, type Ref } from 'vue'
 import * as ipc from '../api/ipc'
-import { computeHitArea } from '../three/HitArea'
+import { computeHitArea } from '../live2d/HitArea'
 
 export function useClickThrough(opts: {
   enabled: Ref<boolean>

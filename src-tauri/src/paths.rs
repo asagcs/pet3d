@@ -29,7 +29,7 @@ fn fallback_dir() -> PathBuf {
 
 fn probe_writable(dir: &Path) -> bool {
     if let Err(e) = fs::create_dir_all(dir) {
-        log::warn!("创建数据目录失败 {:?}: {}", dir, e);
+        log::warn!("创建数据目录失败: {}", e);
         return false;
     }
     let probe = dir.join(".write_probe");
@@ -39,7 +39,7 @@ fn probe_writable(dir: &Path) -> bool {
             true
         }
         Err(e) => {
-            log::warn!("数据目录不可写 {:?}: {}", dir, e);
+            log::warn!("数据目录不可写: {}", e);
             false
         }
     }
@@ -49,16 +49,11 @@ pub fn resolve_paths() -> AppPaths {
     let exe = exe_dir();
     let preferred = exe.join("data");
     let (data_dir, writable, fallback) = if probe_writable(&preferred) {
-        log::info!("数据目录: {:?}（可写）", preferred);
         (preferred, true, false)
     } else {
         let fb = fallback_dir();
         let ok = probe_writable(&fb);
-        log::warn!(
-            "exe 旁 data 不可写，回落到 {:?}（writable={}）",
-            fb,
-            ok
-        );
+        log::warn!("exe 旁 data 不可写，使用回落目录（writable={}）", ok);
         (fb, ok, true)
     };
 
